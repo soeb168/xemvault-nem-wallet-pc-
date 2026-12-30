@@ -1,0 +1,517 @@
+/**
+ * XemVault Pre-Build Security & Malware-Resilience Test Suite
+ * Run with: npx tsx scripts/security-check.ts
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { NemCryptoEngine } from '../src/core/security/nemCryptoEngine.ts';
+import { QuantumVaultEngine } from '../src/core/security/quantumVaultEngine.ts';
+import { WalletLockManager } from '../src/core/security/walletLockManager.ts';
+import { NemAddressValidator } from '../src/core/security/nemAddressValidator.ts';
+import { NemQrParser } from '../src/core/security/nemQrParser.ts';
+import { KeystoreVault } from '../src/core/security/keystoreVault.ts';
+import { buildExchangeOrderPayload, normalizeOrderDecimal } from '../src/core/network/exchangeTradingClient.ts';
+
+interface TestResult {
+  id: string;
+  category: string;
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+const results: TestResult[] = [];
+
+function record(id: string, category: string, name: string, passed: boolean, detail: string) {
+  results.push({ id, category, name, passed, detail });
+  const icon = passed ? 'PASS' : 'FAIL';
+  console.log(`[${icon}] ${id} | ${category} — ${name}: ${detail}`);
+}
+
+function collectSourceFiles(dir: string, exts = ['.ts', '.tsx', '.js', '.jsx']): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (['node_modules', 'dist', '.git'].includes(entry.name)) continue;
+      out.push(...collectSourceFiles(full, exts));
+    } else if (exts.some((e) => entry.name.endsWith(e))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+async function runAll() {
+  // 1. Ed25519-Keccak Derivation, Signing & Tamper Detection
+  try {
+    const kp = NemCryptoEngine.generateNewWallet('MAINNET');
+    const validAddr = NemAddressValidator.detectNetwork(kp.address) === 'MAINNET';
+    const recipient = NemCryptoEngine.generateNewWallet('MAINNET').address;
+    const signed = NemCryptoEngine.buildAndSignTransfer({
+      privateKeyHex: kp.privateKeyHex,
+      network: 'MAINNET',
+      recipientAddress: recipient,
+      amountMicro: 1_500_000,
+      plainMessage: 'security-test',
+      feeMicro: 100_000,
+      nemTimestamp: 12345678,
+    });
+    const verified = NemCryptoEngine.verifySignedTransfer(signed.dataHex, signed.signatureHex);
+    const badSig = (signed.signatureHex[0] === '0' ? '1' : '0') + signed.signatureHex.slice(1);
+    const rejectedTamper = !NemCryptoEngine.verifySignedTransfer(signed.dataHex, badSig).signatureValid;
+    record(
+      'CRYPTO-01',
+      'Kriptografi NEM',
+      'Ed25519-Keccak keygen, signing & penolakan tanda tangan palsu',
+      validAddr && verified.signatureValid && rejectedTamper,
+      `Alamat valid=${validAddr}, Sign OK=${verified.signatureValid}, Tamper ditolak=${rejectedTamper}`,
+    );
+  } catch (err) {
+    record('CRYPTO-01', 'Kriptografi NEM', 'Ed25519-Keccak self-test', false, String(err));
+  }
+
+  // 2. Post-Quantum ML-KEM-1024 + ML-DSA-65 + AES-256-GCM
+  try {
+    const pq = await QuantumVaultEngine.runSelfTest();
+    const ok =
+      pq.kyberRoundTripPassed &&
+      pq.kyberTamperRejected &&
+      pq.dilithiumSignVerifyPassed &&
+      pq.dilithiumForgeryRejected;
+    record(
+      'PQ-01',
+      'Pasca-Kuantum',
+      'FIPS 203 ML-KEM-1024 & FIPS 204 ML-DSA-65 + Tamper Check',
+      ok,
+      `KEM round-trip=${pq.kyberRoundTripPassed}, KEM tamper ditolak=${pq.kyberTamperRejected}, DSA verify=${pq.dilithiumSignVerifyPassed}, DSA palsu ditolak=${pq.dilithiumForgeryRejected}`,
+    );
+  } catch (err) {
+    record('PQ-01', 'Pasca-Kuantum', 'PQ self-test', false, String(err));
+  }
+
+  // 3. PBKDF2-HMAC-SHA256 Password Lock & Wrong-Secret Rejection
+  try {
+    const hashed = await WalletLockManager.hashSecret('Ku@tWallet2026!');
+    const goodOk = await WalletLockManager.verifySecret('Ku@tWallet2026!', hashed.hashBase64, hashed.saltBase64);
+    const badRejected = !(await WalletLockManager.verifySecret('SalahPassword!', hashed.hashBase64, hashed.saltBase64));
+    record(
+      'AUTH-01',
+      'Kunci Dompet',
+      'PBKDF2-HMAC-SHA256 (100.000 iterasi) & penolakan password salah',
+      goodOk && badRejected,
+      `Password benar diterima=${goodOk}, password salah ditolak=${badRejected}`,
+    );
+  } catch (err) {
+    record('AUTH-01', 'Kunci Dompet', 'PBKDF2 self-test', false, String(err));
+  }
+
+  // 4. Encrypted QR Export / Import Round-Trip (PC ↔ HP) & Wrong-Password Rejection
+  try {
+    const kp = NemCryptoEngine.generateNewWallet('MAINNET');
+    const json = await NemQrParser.encryptNanoWalletQr({
+      walletName: 'TestPC',
+      privateKeyHex: kp.privateKeyHex,
+      network: 'MAINNET',
+      password: 'QrPassword#123',
+    });
+    const parsed = NemQrParser.parse(json);
+    let decryptOk = false;
+    let wrongRejected = false;
+    if (parsed.kind === 'encrypted_pc') {
+      const recovered = await NemQrParser.decryptNanoWalletQr(
+        parsed.encryptedPrivKeyHex,
+        parsed.saltHex,
+        'QrPassword#123',
+      );
+      decryptOk = recovered.toLowerCase() === kp.privateKeyHex.toLowerCase();
+      try {
+        await NemQrParser.decryptNanoWalletQr(parsed.encryptedPrivKeyHex, parsed.saltHex, 'WrongPass999');
+      } catch {
+        wrongRejected = true;
+      }
+    }
+    record(
+      'QR-01',
+      'Barcode PC ↔ HP',
+      'Enkripsi/Dekripsi AES-256-CBC QR NanoWallet & penolakan password salah',
+      parsed.kind === 'encrypted_pc' && decryptOk && wrongRejected,
+      `Format=${parsed.kind}, Dekripsi cocok=${decryptOk}, Password salah ditolak=${wrongRejected}`,
+    );
+  } catch (err) {
+    record('QR-01', 'Barcode PC ↔ HP', 'QR round-trip test', false, String(err));
+  }
+
+  // 5. Malicious QR / XSS / Address Input Rejection
+  try {
+    const xssPayload = '{"v":2,"type":1,"data":{"addr":"<script>alert(1)</script>","name":"evil"}}';
+    const jsPayload = 'javascript:alert(document.cookie)';
+    const r1 = NemQrParser.parse(xssPayload);
+    const r2 = NemQrParser.parse(jsPayload);
+    const r3 = NemAddressValidator.detectNetwork('NINVALID!!!');
+    const ok = r1.kind === 'invalid' && r2.kind === 'invalid' && r3 === null;
+    record(
+      'INPUT-01',
+      'Validasi Input',
+      'Penolakan payload QR XSS, javascript: URI & alamat palsu',
+      ok,
+      `QR XSS=${r1.kind}, JS URI=${r2.kind}, Alamat palsu=${String(r3)}`,
+    );
+  } catch (err) {
+    record('INPUT-01', 'Validasi Input', 'Malicious input test', false, String(err));
+  }
+
+  // 5b. Encrypted QR with 6-digit PIN Round-Trip
+  try {
+    const kp = NemCryptoEngine.generateNewWallet('MAINNET');
+    const json = await NemQrParser.encryptNanoWalletQr({
+      walletName: 'TestPin',
+      privateKeyHex: kp.privateKeyHex,
+      network: 'MAINNET',
+      password: 'PIN:654321',
+    });
+    const parsed = NemQrParser.parse(json);
+    let pinOk = false;
+    let badPinRejected = false;
+    if (parsed.kind === 'encrypted_pc') {
+      const rec = await NemQrParser.decryptNanoWalletQr(parsed.encryptedPrivKeyHex, parsed.saltHex, 'PIN:654321');
+      pinOk = rec.toLowerCase() === kp.privateKeyHex.toLowerCase();
+      try {
+        await NemQrParser.decryptNanoWalletQr(parsed.encryptedPrivKeyHex, parsed.saltHex, 'PIN:000000');
+      } catch {
+        badPinRejected = true;
+      }
+    }
+    record(
+      'QR-02',
+      'Barcode PIN 6 Digit',
+      'Enkripsi/Dekripsi QR mode PIN 6 digit & penolakan PIN salah',
+      pinOk && badPinRejected,
+      `PIN benar cocok=${pinOk}, PIN salah ditolak=${badPinRejected}`,
+    );
+  } catch (err) {
+    record('QR-02', 'Barcode PIN 6 Digit', 'QR PIN test', false, String(err));
+  }
+
+  // 6. Exchange Order Validation (Prevent Poloniex HTTP 400 / 24104 Invalid amount!)
+  try {
+    const lim = { symbol: 'XEM_USDT', priceScale: 5, quantityScale: 2, amountScale: 2, minAmount: 1, minQuantity: 10 };
+    const normComma = normalizeOrderDecimal('12,3456', 2);
+    const marketBuy = buildExchangeOrderPayload({
+      exchange: 'POLONIEX',
+      symbol: 'XEM_USDT',
+      side: 'BUY',
+      type: 'MARKET',
+      price: null,
+      quantityOrAmount: '5,509',
+      limits: lim,
+    });
+    let belowMinBlocked = false;
+    try {
+      buildExchangeOrderPayload({
+        exchange: 'POLONIEX',
+        symbol: 'XEM_USDT',
+        side: 'BUY',
+        type: 'MARKET',
+        price: null,
+        quantityOrAmount: '0.5',
+        limits: lim,
+      });
+    } catch {
+      belowMinBlocked = true;
+    }
+    const gateLimit = buildExchangeOrderPayload({
+      exchange: 'GATE_IO',
+      symbol: 'XEM_USDT',
+      side: 'SELL',
+      type: 'LIMIT',
+      price: '0,0255',
+      quantityOrAmount: '100,5',
+      limits: lim,
+    });
+    const coincheckMkt = buildExchangeOrderPayload({
+      exchange: 'COINCHECK',
+      symbol: 'BTC_JPY',
+      side: 'BUY',
+      type: 'MARKET',
+      price: null,
+      quantityOrAmount: '5000',
+    });
+    const yobitLimit = buildExchangeOrderPayload({
+      exchange: 'YOBIT',
+      symbol: 'XEM_BTC',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: '0.00000120',
+      quantityOrAmount: '100',
+    });
+    const bitbnsLimit = buildExchangeOrderPayload({
+      exchange: 'BITBNS',
+      symbol: 'XEM_INR',
+      side: 'SELL',
+      type: 'LIMIT',
+      price: '3.25',
+      quantityOrAmount: '50',
+    });
+    const zaifLimit = buildExchangeOrderPayload({
+      exchange: 'ZAIF',
+      symbol: 'XEM_JPY',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: '4.5',
+      quantityOrAmount: '200',
+    });
+    const ok =
+      normComma === '12.34' &&
+      marketBuy.payload.amount === '5.5' &&
+      !('quantity' in marketBuy.payload) &&
+      belowMinBlocked &&
+      gateLimit.payload.price === '0.0255' &&
+      gateLimit.payload.amount === '100.5' &&
+      coincheckMkt.payload.order_type === 'market_buy' &&
+      coincheckMkt.payload.market_buy_amount === '5000' &&
+      yobitLimit.payload.pair === 'xem_btc' &&
+      bitbnsLimit.payload.rate === '3.25' &&
+      zaifLimit.payload.action === 'bid';
+    record(
+      'EXCH-01',
+      'Trading Exchange',
+      'Validasi order 6 bursa (Poloniex, Gate.io, Coincheck, YoBit, Bitbns, Zaif)',
+      ok,
+      `Poloniex 24104 guard OK, Gate.io OK, Coincheck=${coincheckMkt.payload.order_type}, YoBit=${yobitLimit.payload.pair}, Bitbns=${bitbnsLimit.payload.rate}, Zaif=${zaifLimit.payload.action}`,
+    );
+  } catch (err) {
+    record('EXCH-01', 'Trading Exchange', 'Exchange order test', false, String(err));
+  }
+
+  // 7. Static Malware & Dangerous Sink Scan across src/ and server.ts
+  const files = [...collectSourceFiles('src'), 'server.ts'];
+  const dangerousPatterns: Array<{ label: string; regex: RegExp }> = [
+    { label: 'eval()', regex: /\beval\s*\(/ },
+    { label: 'new Function()', regex: /\bnew\s+Function\s*\(/ },
+    { label: 'child_process', regex: /\bchild_process\b/ },
+    { label: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/ },
+    { label: 'innerHTML/outerHTML', regex: /\.(innerHTML|outerHTML)\s*=/ },
+    { label: 'document.write', regex: /\bdocument\.write\s*\(/ },
+    { label: 'Hardcoded AWS/OpenAI/GitHub token', regex: /\b(AKIA[0-9A-Z]{16}|sk-[a-zA-Z0-9]{24,}|ghp_[a-zA-Z0-9]{24,})\b/ },
+    { label: 'WebAssembly obfuscated loader', regex: /WebAssembly\.instantiate\s*\(\s*atob/ },
+  ];
+  const hits: string[] = [];
+  for (const file of files) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const p of dangerousPatterns) {
+      if (p.regex.test(content)) {
+        hits.push(`${file}: ${p.label}`);
+      }
+    }
+  }
+  record(
+    'MALWARE-01',
+    'Pemindaian Malware',
+    'Pemindaian statis kode berbahaya, injection & token rahasia',
+    hits.length === 0,
+    hits.length === 0 ? `0 temuan berbahaya di ${files.length} file sumber` : `Temuan: ${hits.join('; ')}`,
+  );
+
+  // 8. Server Allowlist, Origin Confinement, Hop-by-Hop Redirect Guard & Headers
+  try {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const requiredHosts = [
+      'api.poloniex.com',
+      'api.gateio.ws',
+      'coincheck.com',
+      'yobit.net',
+      'api.bitbns.com',
+      'api.zaif.jp',
+    ];
+    const hasExchangeAllowlist =
+      srv.includes('ALLOWED_EXCHANGE_HOSTS = new Set([') && requiredHosts.every((h) => srv.includes(`'${h}'`));
+    const hasContactAllowlist = srv.includes("ALLOWED_CONTACT_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com'])");
+    const noBlindFollow = !srv.includes("redirect: 'follow'");
+    const hasOriginCheck = srv.includes('parsedTarget.origin !== parsedBase.origin');
+    const hasHeaders = srv.includes("X-Content-Type-Options', 'nosniff") && srv.includes("app.disable('x-powered-by')");
+    const hasLoopbackBlock = srv.includes('169.254.169.254') && srv.includes('metadata.google.internal') && srv.includes('127');
+    const noWildcardCors = !srv.includes("Access-Control-Allow-Origin', '*'");
+    const ok =
+      hasExchangeAllowlist &&
+      hasContactAllowlist &&
+      noBlindFollow &&
+      hasOriginCheck &&
+      hasHeaders &&
+      hasLoopbackBlock &&
+      noWildcardCors;
+    record(
+      'NET-01',
+      'Keamanan Server',
+      'Allowlist proxy, origin confinement, redirect hop guard & header',
+      ok,
+      `Allowlist=${hasExchangeAllowlist && hasContactAllowlist}, Tanpa redirect follow=${noBlindFollow}, Origin check=${hasOriginCheck}, Header=${hasHeaders}, Tanpa wildcard CORS=${noWildcardCors}`,
+    );
+  } catch (err) {
+    record('NET-01', 'Keamanan Server', 'Server check', false, String(err));
+  }
+
+  // 9. URL Validator Blocks file://, javascript:, localhost, metadata IPs
+  try {
+    const badUrls = [
+      'http://127.0.0.1:7890',
+      'http://localhost:8080',
+      'http://169.254.169.254/latest/meta-data/',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+    ];
+    let allBlocked = true;
+    for (const u of badUrls) {
+      try {
+        NemAddressValidator.validateNodeUrl(u);
+        allBlocked = false;
+      } catch {
+        // expected
+      }
+    }
+    record(
+      'NET-02',
+      'Keamanan Jaringan',
+      'Blokir URL node berbahaya (localhost, metadata, file://, javascript:)',
+      allBlocked,
+      allBlocked ? `Semua ${badUrls.length}/${badUrls.length} URL berbahaya diblokir` : 'Ada URL berbahaya yang lolos',
+    );
+  } catch (err) {
+    record('NET-02', 'Keamanan Jaringan', 'URL validator test', false, String(err));
+  }
+
+  // 10. Exchange Input Rejection (negative/zero/NaN/missing limit price on YoBit, Bitbns, Zaif, Coincheck)
+  try {
+    const cases: Array<() => unknown> = [
+      () => buildExchangeOrderPayload({ exchange: 'YOBIT', symbol: 'XEM_BTC', side: 'BUY', type: 'LIMIT', price: null, quantityOrAmount: '10' }),
+      () => buildExchangeOrderPayload({ exchange: 'BITBNS', symbol: 'XEM_INR', side: 'SELL', type: 'LIMIT', price: '-5', quantityOrAmount: '10' }),
+      () => buildExchangeOrderPayload({ exchange: 'ZAIF', symbol: 'XEM_JPY', side: 'BUY', type: 'LIMIT', price: '1e9', quantityOrAmount: '10' }),
+      () => buildExchangeOrderPayload({ exchange: 'COINCHECK', symbol: 'BTC_JPY', side: 'BUY', type: 'LIMIT', price: '0', quantityOrAmount: '0.1' }),
+    ];
+    let blocked = 0;
+    for (const fn of cases) {
+      try {
+        fn();
+      } catch {
+        blocked++;
+      }
+    }
+    record(
+      'EXCH-02',
+      'Validasi Order Bursa',
+      'Penolakan harga kosong, negatif, notasi ilmiah & nol di 4 bursa baru',
+      blocked === cases.length,
+      `${blocked}/${cases.length} input order berbahaya ditolak`,
+    );
+  } catch (err) {
+    record('EXCH-02', 'Validasi Order Bursa', 'Negative order test', false, String(err));
+  }
+
+  // 11. Exchange Proxy Header Hardening, Content-Type Allowlist & Safe CSP
+  try {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const hasCrlfGuard = srv.includes('/[\\r\\n\\0]/.test(v)') && srv.includes('v.length > 512');
+    const hasCtAllowlist = srv.includes('allowedContentTypes') && srv.includes("'application/x-www-form-urlencoded'");
+    const hasCsp = srv.includes("object-src 'none'; base-uri 'self'");
+    const hasBlockedHostOnExchange = srv.includes('isBlockedHost(parsed.hostname)') && srv.includes('ALLOWED_EXCHANGE_HOSTS.has');
+    const ok = hasCrlfGuard && hasCtAllowlist && hasCsp && hasBlockedHostOnExchange;
+    record(
+      'NET-03',
+      'Hardening Proxy Bursa',
+      'Filter CRLF header, allowlist Content-Type, blokir host & CSP aman',
+      ok,
+      `CRLF guard=${hasCrlfGuard}, Content-Type allowlist=${hasCtAllowlist}, CSP=${hasCsp}, Host guard=${hasBlockedHostOnExchange}`,
+    );
+  } catch (err) {
+    record('NET-03', 'Hardening Proxy Bursa', 'Proxy header hardening check', false, String(err));
+  }
+
+  // 12. UI Hygiene (no window.alert / window.open / document.cookie leaks) & Coming Soon isolation
+  try {
+    const srcFiles = collectSourceFiles('src');
+    const uiHits: string[] = [];
+    for (const file of srcFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      if (/\bwindow\.(alert|open|prompt|confirm)\s*\(/.test(content)) {
+        uiHits.push(`${file}: window dialog/open`);
+      }
+      if (/\bdocument\.cookie\b/.test(content)) {
+        uiHits.push(`${file}: document.cookie`);
+      }
+    }
+    const coincheckClient = fs.readFileSync('src/core/network/exchangeTradingClient.ts', 'utf8');
+    const hasMonotonicCoincheck = coincheckClient.includes('nextCoincheckNonce');
+    record(
+      'UI-01',
+      'Keamanan Antarmuka',
+      'Tanpa popup berbahaya, cookie leak & nonce Coincheck monotonik',
+      uiHits.length === 0 && hasMonotonicCoincheck,
+      uiHits.length === 0
+        ? `0 pola berbahaya di ${srcFiles.length} file UI, Coincheck nonce monotonik=${hasMonotonicCoincheck}`
+        : `Temuan: ${uiHits.join('; ')}`,
+    );
+  } catch (err) {
+    record('UI-01', 'Keamanan Antarmuka', 'UI hygiene check', false, String(err));
+  }
+
+  // 13. Encrypted Local Storage Envelope, Non-Extractable Keystore & Hardened .gitignore
+  try {
+    const sample = JSON.stringify({ wallet: 'NB3TEST', note: 'rahasia' });
+    const sealed = await KeystoreVault.sealEnvelope(sample);
+    const opened = await KeystoreVault.openEnvelope(sealed);
+    let tamperRejected = false;
+    try {
+      const tampered = sealed.slice(0, -2) + (sealed.endsWith('AA') ? 'BB' : 'AA');
+      await KeystoreVault.openEnvelope(tampered);
+    } catch {
+      tamperRejected = true;
+    }
+    const kvSrc = fs.readFileSync('src/core/security/keystoreVault.ts', 'utf8');
+    const usesNonExtractableIdb = kvSrc.includes('INDEXEDDB_NON_EXTRACTABLE') && kvSrc.includes('removeItem(MASTER_KEY_STORAGE)');
+    const gitignore = fs.readFileSync('.gitignore', 'utf8');
+    const requiredIgnores = ['.env', '*.keystore', '*.jks', '*.pem', '*.key', '*.enc', '*.vault', '*wallet*.json', '*backup*.json', 'node_modules/', 'dist/'];
+    const gitignoreOk = requiredIgnores.every((entry) => gitignore.includes(entry));
+    const ok =
+      KeystoreVault.isSealedEnvelope(sealed) &&
+      !sealed.includes('rahasia') &&
+      opened === sample &&
+      tamperRejected &&
+      usesNonExtractableIdb &&
+      gitignoreOk;
+    record(
+      'STORE-01',
+      'Penyimpanan Lokal',
+      'Enkripsi penuh AES-256-GCM, non-extractable keystore & .gitignore ketat',
+      ok,
+      `Envelope=${KeystoreVault.isSealedEnvelope(sealed)}, Tamper ditolak=${tamperRejected}, Non-extractable IDB=${usesNonExtractableIdb}, .gitignore=${gitignoreOk}`,
+    );
+  } catch (err) {
+    record('STORE-01', 'Penyimpanan Lokal', 'Storage encryption check', false, String(err));
+  }
+
+  // 14. Swap Menu Direction Check (strictly one-way XYM -> XEM only)
+  try {
+    const cs = fs.readFileSync('src/screens/ComingSoonScreen.tsx', 'utf8');
+    const oneWayOnly =
+      cs.includes('Hanya satu arah: XYM ke XEM') &&
+      !cs.includes('XYM ↔ XEM') &&
+      !cs.includes('dan sebaliknya');
+    record(
+      'SWAP-01',
+      'Menu Swap',
+      'Arah swap dikunci satu arah hanya XYM ke XEM',
+      oneWayOnly,
+      `Satu arah XYM → XEM=${oneWayOnly}`,
+    );
+  } catch (err) {
+    record('SWAP-01', 'Menu Swap', 'Swap direction check', false, String(err));
+  }
+
+  const passedCount = results.filter((r) => r.passed).length;
+  const failedCount = results.length - passedCount;
+  console.log(`\nSUMMARY: ${passedCount}/${results.length} PASSED, ${failedCount} FAILED`);
+  if (failedCount > 0) process.exit(1);
+}
+
+void runAll();

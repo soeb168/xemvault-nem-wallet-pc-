@@ -1,0 +1,455 @@
+import React, { useEffect, useState } from 'react';
+import { AtSign, Coins, Users, FileCheck, Compass, Zap, RefreshCw, Search, Upload } from 'lucide-react';
+import type {
+  NisAccountFullResponse,
+  NisBlockResponse,
+  NisMosaicAttachment,
+  NisNamespaceInfo,
+  NisTransactionMetaPair,
+} from '../core/types.ts';
+import { useVault } from '../core/store/vaultStore.tsx';
+import { NemNisClient } from '../core/network/nemNisClient.ts';
+import { ApostilleHelper, type ApostilleProof } from '../core/security/apostilleHelper.ts';
+import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
+import { CopyInlineButton, SectionHeader, VaultCard } from '../components/Common.tsx';
+
+type ModuleId = 'namespace' | 'mosaic' | 'multisig' | 'apostille' | 'explorer' | 'harvest';
+
+export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPayout }) => {
+  const v = useVault();
+  const [mod, setMod] = useState<ModuleId>('namespace');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+
+  // Namespace
+  const [nsQuery, setNsQuery] = useState('');
+  const [nsResult, setNsResult] = useState<NisNamespaceInfo | null | undefined>(undefined);
+  const [ownedNs, setOwnedNs] = useState<NisNamespaceInfo[]>([]);
+
+  // Mosaic
+  const [mosNs, setMosNs] = useState('nem');
+  const [mosName, setMosName] = useState('xem');
+  const [mosSupply, setMosSupply] = useState<number | null>(null);
+  const [ownedMosaics, setOwnedMosaics] = useState<NisMosaicAttachment[]>([]);
+
+  // Multisig
+  const [msAddr, setMsAddr] = useState('');
+  const [msAccount, setMsAccount] = useState<NisAccountFullResponse | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<NisTransactionMetaPair[]>([]);
+
+  // Apostille
+  const [apLabel, setApLabel] = useState('');
+  const [apText, setApText] = useState('');
+  const [apProof, setApProof] = useState<ApostilleProof | null>(null);
+
+  // Explorer & Live Feed
+  const [expQuery, setExpQuery] = useState('');
+  const [expAccount, setExpAccount] = useState<NisAccountFullResponse | null>(null);
+  const [expBlock, setExpBlock] = useState<NisBlockResponse | null>(null);
+  const [expTx, setExpTx] = useState<NisTransactionMetaPair | null>(null);
+  const [recentBlocks, setRecentBlocks] = useState<NisBlockResponse[]>([]);
+
+  const nodeUrl = v.activeNode?.url || '';
+
+  const loadForWallet = async () => {
+    if (!nodeUrl || !v.activeWallet) return;
+    setBusy(true);
+    try {
+      const [ns, mos, full, unc] = await Promise.all([
+        NemNisClient.getAccountNamespaces(nodeUrl, v.activeWallet.address),
+        NemNisClient.getOwnedMosaics(nodeUrl, v.activeWallet.address),
+        NemNisClient.getAccount(nodeUrl, v.activeWallet.address).catch(() => null),
+        NemNisClient.getUnconfirmedTransactions(nodeUrl, v.activeWallet.address),
+      ]);
+      setOwnedNs(ns);
+      setOwnedMosaics(mos);
+      setMsAccount(full);
+      setUnconfirmed(unc);
+      setStatus('Data ekosistem disinkronkan dari node aktif.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (v.activeWallet && nodeUrl) void loadForWallet();
+  }, [v.activeWallet?.address, nodeUrl]);
+
+  const loadLiveBlocks = async () => {
+    if (!nodeUrl) return;
+    setBusy(true);
+    try {
+      const res = await NemNisClient.getRecentBlocks(nodeUrl, 6);
+      setRecentBlocks(res.blocks);
+      setStatus(`Feed blok terbaru dimuat (tip #${res.tipHeight.toLocaleString()})`);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Gagal memuat blok terbaru');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApostilleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    setApProof(ApostilleHelper.createFromBytes(file.name, buf));
+  };
+
+  return (
+    <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
+      <SectionHeader
+        title="Ekosistem & Fitur NEM"
+        subtitle="Namespace, Mosaic, Multisig, Apostille & Explorer"
+        trailing={
+          <button
+            type="button"
+            onClick={() => (mod === 'explorer' ? void loadLiveBlocks() : void loadForWallet())}
+            className="p-2 rounded-xl bg-vault-card border border-vault-border text-nem-teal cursor-pointer"
+            aria-label="Segarkan"
+          >
+            <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />
+          </button>
+        }
+      />
+
+      <div className="flex gap-1.5 overflow-x-auto pb-1">
+        {[
+          { id: 'namespace' as ModuleId, label: 'Namespace', icon: AtSign },
+          { id: 'mosaic' as ModuleId, label: 'Mosaic', icon: Coins },
+          { id: 'multisig' as ModuleId, label: 'Multisig', icon: Users },
+          { id: 'apostille' as ModuleId, label: 'Apostille', icon: FileCheck },
+          { id: 'explorer' as ModuleId, label: 'Explorer', icon: Compass },
+          { id: 'harvest' as ModuleId, label: 'Harvest', icon: Zap },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setMod(item.id)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border cursor-pointer ${
+              mod === item.id
+                ? 'bg-nem-teal-dark border-nem-teal/50 text-nem-teal'
+                : 'bg-vault-card border-vault-border text-vault-text-secondary'
+            }`}
+          >
+            <item.icon className="w-3.5 h-3.5" />
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {status && <div className="px-3.5 py-2.5 rounded-xl bg-nem-cyan-dark/60 border border-nem-cyan/30 text-xs text-nem-cyan">{status}</div>}
+
+      {mod === 'namespace' && (
+        <VaultCard className="space-y-3">
+          <div className="text-sm font-bold text-vault-text">Cek Ketersediaan Namespace</div>
+          <div className="flex gap-2">
+            <input
+              value={nsQuery}
+              onChange={(e) => setNsQuery(e.target.value)}
+              placeholder="Contoh: nem atau nama.anda"
+              className="flex-1 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!nodeUrl || !nsQuery.trim()) return;
+                setBusy(true);
+                try {
+                  const res = await NemNisClient.lookupNamespace(nodeUrl, nsQuery);
+                  setNsResult(res);
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : 'Error');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Cek
+            </button>
+          </div>
+          {nsResult !== undefined && (
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs">
+              {nsResult ? (
+                <div className="space-y-1">
+                  <div className="font-semibold text-nem-gold">Sudah Terdaftar: {nsResult.fqn}</div>
+                  <div className="font-mono text-vault-text-secondary break-all">Pemilik: {nsResult.owner}</div>
+                  <div className="text-vault-text-tertiary">Blok: #{nsResult.height.toLocaleString()}</div>
+                </div>
+              ) : (
+                <div className="font-semibold text-nem-teal">Namespace "{nsQuery}" tersedia!</div>
+              )}
+            </div>
+          )}
+          <div className="pt-2 border-t border-vault-border space-y-2">
+            <div className="text-xs font-semibold text-vault-text-secondary">Namespace Milik Wallet Aktif ({ownedNs.length})</div>
+            {ownedNs.map((n) => (
+              <div key={n.fqn} className="text-xs font-mono text-vault-text p-2 rounded-lg bg-vault-surface border border-vault-border">
+                {n.fqn} · blok #{n.height}
+              </div>
+            ))}
+          </div>
+        </VaultCard>
+      )}
+
+      {mod === 'mosaic' && (
+        <VaultCard className="space-y-3">
+          <div className="text-sm font-bold text-vault-text">Cek Supply Mosaic</div>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              value={mosNs}
+              onChange={(e) => setMosNs(e.target.value)}
+              placeholder="Namespace (nem)"
+              className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text"
+            />
+            <input
+              value={mosName}
+              onChange={(e) => setMosName(e.target.value)}
+              placeholder="Nama (xem)"
+              className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              if (!nodeUrl) return;
+              setBusy(true);
+              try {
+                const res = await NemNisClient.getMosaicSupply(nodeUrl, mosNs, mosName);
+                setMosSupply(res.supply);
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : 'Mosaic tidak ditemukan');
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="w-full py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            Lihat Total Supply
+          </button>
+          {mosSupply !== null && (
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-nem-teal">
+              Supply {mosNs}:{mosName} = {mosSupply.toLocaleString()}
+            </div>
+          )}
+          <div className="pt-2 border-t border-vault-border space-y-2">
+            <div className="text-xs font-semibold text-vault-text-secondary">Mosaic Dimiliki ({ownedMosaics.length})</div>
+            {ownedMosaics.map((m, i) => (
+              <div key={i} className="flex justify-between text-xs font-mono p-2 rounded-lg bg-vault-surface border border-vault-border">
+                <span className="text-vault-text">{m.mosaicId?.namespaceId}:{m.mosaicId?.name}</span>
+                <span className="text-nem-teal">{m.quantity.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </VaultCard>
+      )}
+
+      {mod === 'multisig' && (
+        <VaultCard className="space-y-3">
+          <div className="text-sm font-bold text-vault-text">Inspektor Kontrak Multisig</div>
+          <div className="flex gap-2">
+            <input
+              value={msAddr}
+              onChange={(e) => setMsAddr(e.target.value)}
+              placeholder="Alamat akun NEM (opsional, default wallet aktif)"
+              className="flex-1 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-vault-text"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const target = NemAddressValidator.normalizeAddress(msAddr || v.activeWallet?.address || '');
+                if (!nodeUrl || !NemAddressValidator.isValidAddress(target)) {
+                  setStatus('Alamat NEM tidak valid');
+                  return;
+                }
+                setBusy(true);
+                try {
+                  const [acc, unc] = await Promise.all([
+                    NemNisClient.getAccount(nodeUrl, target),
+                    NemNisClient.getUnconfirmedTransactions(nodeUrl, target),
+                  ]);
+                  setMsAccount(acc);
+                  setUnconfirmed(unc);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Periksa
+            </button>
+          </div>
+          {msAccount?.account && (
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs space-y-1">
+              <div className="font-mono text-vault-text break-all">{msAccount.account.address}</div>
+              <div className="text-vault-text-secondary">
+                Cosignatories: {msAccount.meta?.cosignatories?.length || 0} · Min Signatures:{' '}
+                {msAccount.account.multisigInfo?.minCosignatories || 0}
+              </div>
+              <div className="text-vault-text-tertiary">Unconfirmed TX: {unconfirmed.length}</div>
+            </div>
+          )}
+        </VaultCard>
+      )}
+
+      {mod === 'apostille' && (
+        <VaultCard className="space-y-3">
+          <div className="text-sm font-bold text-vault-text">Notarisasi Apostille (SHA-256)</div>
+          <label className="w-full py-4 px-3 rounded-xl border-2 border-dashed border-vault-border hover:border-nem-teal/60 bg-vault-surface flex items-center justify-center gap-2 text-xs text-vault-text cursor-pointer">
+            <Upload className="w-4 h-4 text-nem-teal" />
+            <span>Pilih File Dokumen untuk Hash SHA-256</span>
+            <input type="file" onChange={handleApostilleFile} className="hidden" />
+          </label>
+          <input
+            value={apLabel}
+            onChange={(e) => setApLabel(e.target.value)}
+            placeholder="Label dokumen"
+            className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs text-vault-text"
+          />
+          <textarea
+            rows={3}
+            value={apText}
+            onChange={(e) => setApText(e.target.value)}
+            placeholder="Atau ketik teks kontrak/sertifikat…"
+            className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs text-vault-text"
+          />
+          <button
+            type="button"
+            onClick={() => setApProof(ApostilleHelper.createFromText(apLabel, apText))}
+            className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            Buat Bukti Apostille
+          </button>
+          {apProof && (
+            <div className="p-3.5 rounded-xl bg-vault-surface border border-nem-teal/40 space-y-2 text-xs font-mono">
+              <div className="text-vault-text font-sans font-semibold">{apProof.label} ({apProof.byteLength} bytes)</div>
+              <div className="text-vault-text-secondary break-all">SHA-256: {apProof.sha256Hex}</div>
+              <div className="text-nem-teal break-all">Payload NTY: {apProof.payloadHex}</div>
+              <CopyInlineButton value={apProof.payloadHex} label="Salin Payload" onCopied={v.emitToast} />
+            </div>
+          )}
+        </VaultCard>
+      )}
+
+      {mod === 'explorer' && (
+        <div className="space-y-3">
+          <VaultCard className="space-y-3">
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-vault-text-tertiary absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  value={expQuery}
+                  onChange={(e) => setExpQuery(e.target.value)}
+                  placeholder="Alamat NEM, tinggi blok, atau hash TX…"
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-vault-text"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const q = expQuery.trim();
+                  if (!nodeUrl || !q) return;
+                  setBusy(true);
+                  setExpAccount(null);
+                  setExpBlock(null);
+                  setExpTx(null);
+                  try {
+                    if (/^\d+$/.test(q)) {
+                      setExpBlock(await NemNisClient.getBlockAtHeight(nodeUrl, Number(q)));
+                    } else if (NemAddressValidator.isValidAddress(q)) {
+                      setExpAccount(await NemNisClient.getAccount(nodeUrl, NemAddressValidator.normalizeAddress(q)));
+                    } else {
+                      setExpTx(await NemNisClient.getTransactionByHash(nodeUrl, q));
+                    }
+                  } catch (err) {
+                    setStatus(err instanceof Error ? err.message : 'Data tidak ditemukan');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+              >
+                Cari
+              </button>
+            </div>
+            {expAccount?.account && (
+              <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono space-y-1">
+                <div className="text-vault-text break-all">{expAccount.account.address}</div>
+                <div className="text-nem-teal">
+                  Saldo: {NemAddressValidator.formatMicroXem(expAccount.account.balance || 0, 4, true)}
+                </div>
+              </div>
+            )}
+            {expBlock && (
+              <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono space-y-1">
+                <div className="text-nem-cyan font-bold">Blok #{expBlock.height}</div>
+                <div className="text-vault-text-secondary">
+                  TX: {expBlock.transactions?.length || 0} · {NemAddressValidator.formatNemTimestamp(expBlock.timeStamp)}
+                </div>
+              </div>
+            )}
+            {expTx?.transaction && (
+              <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono space-y-1">
+                <div className="text-nem-teal font-bold">TX Blok #{expTx.meta?.height}</div>
+                <div className="text-vault-text-secondary">
+                  Jumlah: {NemAddressValidator.formatMicroXem(expTx.transaction.amount || 0, 6, true)}
+                </div>
+              </div>
+            )}
+          </VaultCard>
+
+          <VaultCard className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-bold text-vault-text">Feed Blok Terbaru</div>
+              <button
+                type="button"
+                onClick={() => void loadLiveBlocks()}
+                className="text-xs text-nem-cyan hover:underline cursor-pointer"
+              >
+                Muat Live
+              </button>
+            </div>
+            {recentBlocks.length === 0 ? (
+              <div className="text-xs text-vault-text-tertiary py-4 text-center">Klik "Muat Live" untuk menarik blok terbaru.</div>
+            ) : (
+              recentBlocks.map((b) => (
+                <div key={b.height} className="flex justify-between text-xs p-2.5 rounded-lg bg-vault-surface border border-vault-border font-mono">
+                  <span className="text-nem-cyan">#{b.height.toLocaleString()}</span>
+                  <span className="text-vault-text-secondary">{b.transactions?.length || 0} tx</span>
+                  <span className="text-vault-text-tertiary">{NemAddressValidator.formatNemTimestamp(b.timeStamp)}</span>
+                </div>
+              ))
+            )}
+          </VaultCard>
+        </div>
+      )}
+
+      {mod === 'harvest' && (
+        <VaultCard className="space-y-3">
+          <div className="text-sm font-bold text-vault-text">Monitor Harvesting & Payout</div>
+          <p className="text-xs text-vault-text-secondary">
+            Pantau reward delegated harvesting dan kesehatan endpoint payout node Anda secara berkala.
+          </p>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
+              <div className="text-vault-text-tertiary">Blok Harvest</div>
+              <div className="text-lg font-mono font-bold text-nem-teal">{v.activeWallet?.harvestedBlocks || 0}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
+              <div className="text-vault-text-tertiary">Aturan Payout Aktif</div>
+              <div className="text-lg font-mono font-bold text-nem-cyan">{v.payoutRules.length}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenPayout}
+            className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm cursor-pointer"
+          >
+            Buka Monitor Payout
+          </button>
+        </VaultCard>
+      )}
+    </div>
+  );
+};

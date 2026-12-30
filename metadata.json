@@ -1,0 +1,6 @@
+{
+  "name": "XemVault",
+  "description": "Wallet NEM (XEM) NIS1 dengan seleksi node aktif otomatis & cepat, transaksi aman terenkripsi Keystore, serta monitor payout harvesting dan sinkronisasi node.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

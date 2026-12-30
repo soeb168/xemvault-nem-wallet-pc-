@@ -1,0 +1,620 @@
+import express from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST = '0.0.0.0';
+const isProd = process.env.NODE_ENV === 'production';
+
+const ALLOWED_EXCHANGE_HOSTS = new Set([
+  'api.poloniex.com',
+  'api.gateio.ws',
+  'coincheck.com',
+  'yobit.net',
+  'api.bitbns.com',
+  'api.zaif.jp',
+]);
+const ALLOWED_CONTACT_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com']);
+
+function isPrivateOrLoopbackIpv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  if (parts.some((p) => p.length > 1 && p.startsWith('0'))) return true;
+  const octets = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  if (octets.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = octets;
+  return (
+    a === 127 ||
+    a === 10 ||
+    a === 0 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 192 && b === 168) ||
+    (a === 172 && b >= 16 && b <= 31)
+  );
+}
+
+function isBlockedHost(rawHost: string): boolean {
+  const lower = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!lower) return true;
+  if (
+    lower === 'localhost' ||
+    lower === 'metadata.google.internal' ||
+    lower === '169.254.169.254' ||
+    lower === '0.0.0.0' ||
+    lower === '::' ||
+    lower === '::1' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (lower.includes(':')) {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)?.[1];
+    if (mapped) return isPrivateOrLoopbackIpv4(mapped);
+    if (lower.startsWith('::ffff:')) return true;
+    if (/^(fe8|fe9|fea|feb|fc|fd)/.test(lower)) return true;
+    if (lower.replace(/:/g, '').split('').every((c) => c === '0')) return true;
+    if (/^0+(:0+)*:0*1$/.test(lower)) return true;
+    return false;
+  }
+  if (lower.startsWith('0x') || /^\d+$/.test(lower)) return true;
+  return isPrivateOrLoopbackIpv4(lower);
+}
+
+function validateNodeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new Error('URL node tidak valid');
+  }
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
+  const withScheme = hasScheme ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Hanya protokol http:// atau https:// yang didukung');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URL node tidak boleh mengandung kredensial');
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    throw new Error('Alamat jaringan internal atau loopback tidak diizinkan');
+  }
+  const port = parsed.port ? `:${parsed.port}` : '';
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.protocol}//${parsed.hostname}${port}${pathname}`;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Content-Security-Policy', "object-src 'none'; base-uri 'self'");
+    next();
+  });
+  app.use(express.json({ limit: '512kb' }));
+
+  // 1) Live Market Price & World FX Rates
+  app.get('/api/market/prices', async (_req, res) => {
+    try {
+      let xemUsdPrice = 0;
+      let change24hPercent = 0;
+      let source = '';
+
+      // CoinGecko primary
+      try {
+        const cg = await fetchWithTimeout(
+          'https://api.coingecko.com/api/v3/simple/price?ids=nem&vs_currencies=usd&include_24hr_change=true',
+          { headers: { Accept: 'application/json' } },
+          5500,
+        );
+        if (cg.ok) {
+          const data = (await cg.json()) as { nem?: { usd?: number; usd_24h_change?: number } };
+          if (data?.nem?.usd && data.nem.usd > 0) {
+            xemUsdPrice = data.nem.usd;
+            change24hPercent = data.nem.usd_24h_change ?? 0;
+            source = 'CoinGecko';
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+
+      // Gate.io fallback
+      if (!xemUsdPrice) {
+        try {
+          const gt = await fetchWithTimeout(
+            'https://api.gateio.ws/api/v4/spot/tickers?currency_pair=XEM_USDT',
+            { headers: { Accept: 'application/json' } },
+            5500,
+          );
+          if (gt.ok) {
+            const list = (await gt.json()) as Array<{ last?: string; change_percentage?: string }>;
+            const last = Number(list?.[0]?.last ?? 0);
+            if (last > 0) {
+              xemUsdPrice = last;
+              change24hPercent = Number(list?.[0]?.change_percentage ?? 0);
+              source = 'Gate.io';
+            }
+          }
+        } catch {
+          // Fallback below
+        }
+      }
+
+      // Poloniex fallback
+      if (!xemUsdPrice) {
+        try {
+          const pl = await fetchWithTimeout(
+            'https://api.poloniex.com/markets/XEM_USDT/ticker24h',
+            { headers: { Accept: 'application/json' } },
+            5500,
+          );
+          if (pl.ok) {
+            const obj = (await pl.json()) as { close?: string; open?: string };
+            const close = Number(obj?.close ?? 0);
+            const open = Number(obj?.open ?? close);
+            if (close > 0) {
+              xemUsdPrice = close;
+              change24hPercent = open > 0 ? ((close - open) / open) * 100 : 0;
+              source = 'Poloniex';
+            }
+          }
+        } catch {
+          // No price source reachable
+        }
+      }
+
+      const fxRates: Record<string, number> = { USD: 1.0 };
+      try {
+        const fx = await fetchWithTimeout('https://open.er-api.com/v6/latest/USD', { headers: { Accept: 'application/json' } }, 5500);
+        if (fx.ok) {
+          const json = (await fx.json()) as { rates?: Record<string, number> };
+          if (json?.rates) {
+            for (const [k, v] of Object.entries(json.rates)) {
+              if (typeof v === 'number' && v > 0) {
+                fxRates[k.toUpperCase()] = v;
+              }
+            }
+          }
+        }
+      } catch {
+        // Keep USD=1 fallback
+      }
+
+      if (!xemUsdPrice) {
+        res.status(502).json({ error: 'Gagal memuat harga live XEM dari CoinGecko, Gate.io, maupun Poloniex' });
+        return;
+      }
+
+      res.json({
+        xemUsdPrice,
+        change24hPercent,
+        source,
+        usdFxRates: fxRates,
+        fetchedAtMs: Date.now(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Market error' });
+    }
+  });
+
+  // 2) NEM NIS1 Node Proxy (CORS bypass + strict SSRF guard)
+  app.post('/api/nis/proxy', async (req, res) => {
+    try {
+      const { baseUrl, path: apiPath, method = 'GET', body } = req.body as {
+        baseUrl?: string;
+        path?: string;
+        method?: string;
+        body?: unknown;
+      };
+      if (
+        !baseUrl ||
+        !apiPath ||
+        !apiPath.startsWith('/') ||
+        apiPath.startsWith('//') ||
+        apiPath.includes('\\') ||
+        apiPath.includes('@') ||
+        /[\r\n]/.test(apiPath)
+      ) {
+        res.status(400).json({ error: 'Parameter baseUrl dan path wajib valid' });
+        return;
+      }
+      const allowedMethods = new Set(['GET', 'POST']);
+      const upperMethod = method.toUpperCase();
+      if (!allowedMethods.has(upperMethod)) {
+        res.status(400).json({ error: 'Metode HTTP tidak diizinkan' });
+        return;
+      }
+      const safeBase = validateNodeUrl(baseUrl);
+      const parsedBase = new URL(safeBase);
+      const targetUrl = `${safeBase}${apiPath}`;
+      // Verify combined URL didn't escape original node origin
+      const parsedTarget = new URL(targetUrl);
+      if (parsedTarget.origin !== parsedBase.origin || isBlockedHost(parsedTarget.hostname)) {
+        res.status(403).json({ error: 'Host tidak diizinkan' });
+        return;
+      }
+
+      const startMs = Date.now();
+      const timeoutMs = apiPath.startsWith('/heartbeat') || apiPath.startsWith('/chain/height') ? 4000 : 7500;
+      const upstream = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: upperMethod,
+          headers: {
+            Accept: 'application/json',
+            ...(upperMethod === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+          },
+          body: upperMethod === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
+          redirect: 'manual',
+        },
+        timeoutMs,
+      );
+      const latencyMs = Math.max(1, Date.now() - startMs);
+      const text = await upstream.text();
+      let parsed: unknown = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = { raw: text.slice(0, 400) };
+      }
+      res.json({
+        ok: upstream.ok,
+        status: upstream.status,
+        latencyMs,
+        data: parsed,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        status: 0,
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : 'Node unreachable',
+      });
+    }
+  });
+
+  // 3) Auto-Discover Live NEM Nodes (nodewatch.symbol.tools / nemscan.io)
+  app.get('/api/nodes/discover', async (req, res) => {
+    const network = String(req.query.network || 'MAINNET').toUpperCase() === 'TESTNET' ? 'TESTNET' : 'MAINNET';
+    const discovered = new Map<
+      string,
+      { url: string; name: string; region: string; network: string; isTls: boolean; source: string }
+    >();
+
+    if (network === 'MAINNET') {
+      try {
+        const resp = await fetchWithTimeout(
+          'https://nodewatch.symbol.tools/api/nem/nodes',
+          { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.3.0' } },
+          6500,
+        );
+        if (resp.ok) {
+          const items = (await resp.json()) as Array<{ endpoint?: string; name?: string; height?: number }>;
+          const sorted = [...items].sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
+          for (const entry of sorted) {
+            if (discovered.size >= 24) break;
+            if (!entry.endpoint) continue;
+            try {
+              const valid = validateNodeUrl(entry.endpoint);
+              const parsed = new URL(valid);
+              const host = parsed.hostname;
+              const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+              const displayName = (entry.name || host).slice(0, 32);
+              const isTls = valid.startsWith('https://');
+              if (!isTls && !isIp) {
+                const tlsUrl = `https://${host}:7891`;
+                if (!discovered.has(tlsUrl)) {
+                  discovered.set(tlsUrl, {
+                    url: tlsUrl,
+                    name: `${displayName.slice(0, 26)} (SSL)`,
+                    region: 'nemscan.io • TLS',
+                    network,
+                    isTls: true,
+                    source: 'nodewatch',
+                  });
+                }
+              }
+              if (!discovered.has(valid)) {
+                discovered.set(valid, {
+                  url: valid,
+                  name: displayName,
+                  region: 'nemscan.io • Live',
+                  network,
+                  isTls,
+                  source: 'nodewatch',
+                });
+              }
+            } catch {
+              // Skip invalid URL
+            }
+          }
+        }
+      } catch {
+        // Ignore upstream error
+      }
+    }
+
+    const list = Array.from(discovered.values()).sort((a, b) => Number(b.isTls) - Number(a.isTls));
+    res.json({ nodes: list });
+  });
+
+  // 4) Strict Exchange REST Proxy (allowlisted official exchanges only)
+  app.post('/api/exchange/proxy', async (req, res) => {
+    try {
+      const { url, method = 'GET', headers = {}, body } = req.body as {
+        url?: string;
+        method?: string;
+        headers?: Record<string, string>;
+        body?: string;
+      };
+      if (!url || /[\\\r\n]/.test(url)) {
+        res.status(400).json({ error: 'URL wajib diisi' });
+        return;
+      }
+      const parsed = new URL(url.trim());
+      if (
+        parsed.protocol !== 'https:' ||
+        isBlockedHost(parsed.hostname) ||
+        !ALLOWED_EXCHANGE_HOSTS.has(parsed.hostname.toLowerCase())
+      ) {
+        res.status(403).json({
+          error:
+            'Host exchange tidak termasuk allowlist resmi (Poloniex / Gate.io / Coincheck / YoBit / Bitbns / Zaif)',
+        });
+        return;
+      }
+      if (parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
+        res.status(403).json({ error: 'Port atau kredensial URL tidak diizinkan' });
+        return;
+      }
+
+      const upperMethod = method.toUpperCase();
+      if (!['GET', 'POST', 'DELETE'].includes(upperMethod)) {
+        res.status(400).json({ error: 'Metode tidak didukung' });
+        return;
+      }
+
+      const safeHeaders: Record<string, string> = { Accept: 'application/json' };
+      const allowedHeaderNames = new Set([
+        'key',
+        'signtimestamp',
+        'signature',
+        'timestamp',
+        'sign',
+        'access-key',
+        'access-nonce',
+        'access-signature',
+        'x-bitbns-apikey',
+        'x-bitbns-payload',
+        'x-bitbns-signature',
+        'content-type',
+      ]);
+      const allowedContentTypes = new Set([
+        'application/json',
+        'application/x-www-form-urlencoded',
+      ]);
+      for (const [k, v] of Object.entries(headers)) {
+        const lk = k.toLowerCase();
+        if (!allowedHeaderNames.has(lk) || typeof v !== 'string') continue;
+        if (/[\r\n\0]/.test(v) || v.length > 512) continue;
+        if (lk === 'content-type') {
+          const baseCt = v.split(';')[0].trim().toLowerCase();
+          if (!allowedContentTypes.has(baseCt)) continue;
+        }
+        safeHeaders[k] = v;
+      }
+
+      const upstream = await fetchWithTimeout(
+        parsed.toString(),
+        {
+          method: upperMethod,
+          headers: safeHeaders,
+          body: upperMethod === 'POST' ? body : undefined,
+          redirect: 'manual',
+        },
+        9000,
+      );
+      const text = await upstream.text();
+      res.status(upstream.status).type('application/json').send(text || '{}');
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Exchange unreachable' });
+    }
+  });
+
+  // 5) Public IP Lookup for IP Whitelist helper
+  app.get('/api/public-ip', async (_req, res) => {
+    const endpoints = [
+      'https://api.ipify.org?format=json',
+      'https://checkip.amazonaws.com',
+      'https://api64.ipify.org?format=json',
+    ];
+    let ipv4: string | null = null;
+    let ipv6: string | null = null;
+    for (const ep of endpoints) {
+      try {
+        const resp = await fetchWithTimeout(ep, { headers: { Accept: 'application/json,text/plain' } }, 4500);
+        if (!resp.ok) continue;
+        const txt = (await resp.text()).trim();
+        const ip = txt.startsWith('{') ? ((JSON.parse(txt) as { ip?: string }).ip || '').trim() : txt.split(/\r?\n/)[0].trim();
+        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
+          ipv4 = ip;
+          break;
+        }
+        if (ip.includes(':') && !ipv6) {
+          ipv6 = ip;
+        }
+      } catch {
+        // try next
+      }
+    }
+    if (!ipv6) {
+      try {
+        const r6 = await fetchWithTimeout('https://api6.ipify.org?format=json', {}, 3000);
+        if (r6.ok) {
+          const j = (await r6.json()) as { ip?: string };
+          if (j.ip && j.ip.includes(':')) ipv6 = j.ip;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!ipv4 && !ipv6) {
+      res.status(502).json({ error: 'Gagal memuat alamat IP publik' });
+      return;
+    }
+    res.json({ ipv4, ipv6: ipv6 && ipv6 !== ipv4 ? ipv6 : null });
+  });
+
+  // 6) GitHub Releases Update Checker
+  app.get('/api/update/check', async (req, res) => {
+    const currentVersion = String(req.query.currentVersion || '1.3.0').replace(/^v/i, '');
+    try {
+      const resp = await fetchWithTimeout(
+        'https://api.github.com/repos/soeb168/xemvault-nem-wallet/releases/latest',
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `XemVault/${currentVersion}`,
+          },
+          redirect: 'manual',
+        },
+        7500,
+      );
+      if (resp.status === 404) {
+        res.status(404).json({ error: 'Belum ada rilis resmi di GitHub Releases.' });
+        return;
+      }
+      if (!resp.ok) {
+        res.status(resp.status).json({ error: `Gagal memeriksa rilis GitHub (HTTP ${resp.status}).` });
+        return;
+      }
+      const data = await resp.json();
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'GitHub unreachable' });
+    }
+  });
+
+  // 7) Safe Contact Sheet Webhook Forwarder (Google Apps Script HTTPS only)
+  app.post('/api/contact/submit', async (req, res) => {
+    try {
+      const { webhookUrl, payload } = req.body as { webhookUrl?: string; payload?: Record<string, unknown> };
+      if (!webhookUrl) {
+        res.status(400).json({ error: 'URL webhook tidak boleh kosong.' });
+        return;
+      }
+      const parsed = new URL(webhookUrl.trim());
+      if (parsed.protocol !== 'https:' || isBlockedHost(parsed.hostname)) {
+        res.status(403).json({ error: 'URL webhook wajib HTTPS publik yang valid.' });
+        return;
+      }
+      if (!ALLOWED_CONTACT_HOSTS.has(parsed.hostname.toLowerCase())) {
+        res.status(403).json({ error: 'Gunakan URL Web App Google Apps Script resmi (script.google.com).' });
+        return;
+      }
+      // Follow at most 2 redirects while enforcing HTTPS & ALLOWED_CONTACT_HOSTS on every hop
+      let currentUrl = parsed.toString();
+      let upstream: Response | null = null;
+      for (let hop = 0; hop < 3; hop++) {
+        upstream = await fetchWithTimeout(
+          currentUrl,
+          {
+            method: hop === 0 ? 'POST' : 'GET',
+            headers:
+              hop === 0
+                ? { 'Content-Type': 'application/json', Accept: 'application/json,text/plain,*/*' }
+                : { Accept: 'application/json,text/plain,*/*' },
+            body: hop === 0 ? JSON.stringify(payload || {}) : undefined,
+            redirect: 'manual',
+          },
+          10000,
+        );
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const loc = upstream.headers.get('location');
+          if (!loc) break;
+          const nextParsed = new URL(loc, currentUrl);
+          if (
+            nextParsed.protocol !== 'https:' ||
+            isBlockedHost(nextParsed.hostname) ||
+            !ALLOWED_CONTACT_HOSTS.has(nextParsed.hostname.toLowerCase())
+          ) {
+            res.status(403).json({ error: 'Redirect webhook di luar domain resmi ditolak.' });
+            return;
+          }
+          currentUrl = nextParsed.toString();
+          continue;
+        }
+        break;
+      }
+      if (!upstream) {
+        res.status(502).json({ error: 'Tidak ada respons dari webhook.' });
+        return;
+      }
+      const text = (await upstream.text()).slice(0, 500);
+      res.status(upstream.status).json({ ok: upstream.ok, status: upstream.status, body: text });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal mengirim pesan' });
+    }
+  });
+
+  // 8) Payout Endpoint Ping
+  app.post('/api/payout/ping', async (req, res) => {
+    try {
+      const { url } = req.body as { url?: string };
+      if (!url) {
+        res.status(400).json({ error: 'URL tidak boleh kosong' });
+        return;
+      }
+      const valid = validateNodeUrl(url);
+      const start = Date.now();
+      const resp = await fetchWithTimeout(valid, { method: 'GET', redirect: 'manual' }, 5000);
+      res.json({ code: resp.status, latencyMs: Math.max(1, Date.now() - start) });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Endpoint unreachable' });
+    }
+  });
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, HOST, () => {
+    console.log(`XemVault server listening on http://${HOST}:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

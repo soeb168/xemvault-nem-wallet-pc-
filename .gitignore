@@ -1,0 +1,62 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+dist-electron/
+release/
+/build
+/captures
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.env
+
+# Private Keys, Certificates, Keystores & Encrypted Wallet Backups
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.crt
+*.cert
+*.enc
+*.vault
+*.seed
+debug.keystore
+debug.keystore.base64
+*wallet*.json
+*backup*.json
+*mnemonic*
+*recovery-phrase*
+
+# Local Databases & Logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Desktop / Mobile Build Artifacts
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.apk
+*.aab
+
+# IDE & OS Files
+*.iml
+.gradle
+.kotlin
+/local.properties
+local.properties
+/.idea/
+.DS_Store
+Thumbs.db
+.externalNativeBuild
+.cxx
+.android-preview/

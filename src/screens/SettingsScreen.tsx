@@ -1,0 +1,906 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Globe,
+  Coins,
+  Palette,
+  Shield,
+  Bell,
+  Lock,
+  Users,
+  RefreshCw,
+  Info,
+  Mail,
+  Coffee,
+  ToggleLeft,
+  ToggleRight,
+  ChevronRight,
+  Trash2,
+  Plus,
+  ExternalLink,
+  Monitor,
+  HardDrive,
+} from 'lucide-react';
+import { useVault } from '../core/store/vaultStore.tsx';
+import { APP_VERSION, type LayoutWidth, type ThemeMode } from '../core/types.ts';
+import { WorldCatalog } from '../core/i18n/worldCatalog.ts';
+import { SupportDonationConfig } from '../core/security/supportDonationConfig.ts';
+import { KeystoreVault } from '../core/security/keystoreVault.ts';
+import { APPS_SCRIPT_SNIPPET, submitContactSheet } from '../core/network/marketAndUtils.ts';
+import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
+import { PatternGrid } from '../components/WalletLockGate.tsx';
+
+export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const {
+    preferences,
+    contacts,
+    updateInfo,
+    updateError,
+    isCheckingUpdate,
+    updatePrefs,
+    setThemeMode,
+    setLanguage,
+    setFiatCurrency,
+    enablePasswordLock,
+    enablePatternLock,
+    disableWalletLock,
+    saveContact,
+    deleteContact,
+    checkForAppUpdate,
+    storageEncrypted,
+    wipeAllLocalData,
+    emitToast,
+  } = useVault();
+
+  const [modal, setModal] = useState<
+    null | 'lang' | 'currency' | 'lock' | 'contacts' | 'about' | 'contact' | 'donate' | 'wipe'
+  >(null);
+
+  // Language/Currency search
+  const [search, setSearch] = useState('');
+
+  // Lock form
+  const [lockTab, setLockTab] = useState<'PASSWORD' | 'PATTERN'>('PASSWORD');
+  const [newPassword, setNewPassword] = useState('');
+  const [newPattern, setNewPattern] = useState<number[]>([]);
+  const [lockError, setLockError] = useState('');
+
+  // Contact book form
+  const [cName, setCName] = useState('');
+  const [cAddr, setCAddr] = useState('');
+  const [cNote, setCNote] = useState('');
+
+  // Contact Us webhook form
+  const [webhookUrl, setWebhookUrl] = useState(preferences.contactSheetUrl);
+  const [senderName, setSenderName] = useState('');
+  const [senderContact, setSenderContact] = useState('');
+  const [msgBody, setMsgBody] = useState('');
+  const [sendingMsg, setSendingMsg] = useState(false);
+
+  const activeLang = WorldCatalog.findLanguage(preferences.languageCode);
+  const filteredLanguages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return WorldCatalog.languages;
+    return WorldCatalog.languages.filter(
+      (l) =>
+        l.nativeName.toLowerCase().includes(q) ||
+        l.englishName.toLowerCase().includes(q) ||
+        l.code.toLowerCase().includes(q),
+    );
+  }, [search]);
+
+  const allCurrencies = useMemo(() => {
+    let extra: string[] = [];
+    try {
+      if (preferences.cachedFxRatesJson) {
+        extra = Object.keys(JSON.parse(preferences.cachedFxRatesJson) as Record<string, unknown>);
+      }
+    } catch {
+      extra = [];
+    }
+    return WorldCatalog.getAllCurrencies(extra);
+  }, [preferences.cachedFxRatesJson]);
+  const filteredCurrencies = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return allCurrencies;
+    return allCurrencies.filter(
+      (c) => c.code.toLowerCase().includes(q) || c.name.toLowerCase().includes(q),
+    );
+  }, [allCurrencies, search]);
+
+  const handleSaveLock = async () => {
+    setLockError('');
+    if (lockTab === 'PASSWORD') {
+      const res = await enablePasswordLock(newPassword, false);
+      if (res.ok) {
+        emitToast(res.message);
+        setNewPassword('');
+        setModal(null);
+      } else {
+        setLockError(res.message);
+      }
+    } else {
+      const res = await enablePatternLock(newPattern, false);
+      if (res.ok) {
+        emitToast(res.message);
+        setNewPattern([]);
+        setModal(null);
+      } else {
+        setLockError(res.message);
+      }
+    }
+  };
+
+  const handleAddContact = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = saveContact(0, cName, cAddr, cNote);
+    if (res.ok) {
+      setCName('');
+      setCAddr('');
+      setCNote('');
+    } else {
+      emitToast(res.message);
+    }
+  };
+
+  const handleSubmitContactUs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingMsg(true);
+    try {
+      updatePrefs({ contactSheetUrl: webhookUrl.trim() });
+      const res = await submitContactSheet({
+        webhookUrl,
+        senderName,
+        senderContact,
+        message: msgBody,
+        languageCode: preferences.languageCode,
+        network: preferences.selectedNetwork,
+        appVersion: APP_VERSION,
+      });
+      emitToast(res.message);
+      if (res.kind === 'sent') {
+        setSenderName('');
+        setSenderContact('');
+        setMsgBody('');
+        setModal(null);
+      }
+    } catch (err) {
+      emitToast(err instanceof Error ? err.message : 'Gagal mengirim pesan');
+    } finally {
+      setSendingMsg(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="p-2 rounded-xl bg-vault-card border border-vault-border text-vault-text hover:bg-vault-elevated cursor-pointer"
+          aria-label="Kembali"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </button>
+        <div className="flex-1 min-w-0">
+          <SectionHeader title="Pengaturan" subtitle={`XemVault Web v${APP_VERSION} • NIS1 Wallet`} />
+        </div>
+      </div>
+
+      {/* Voluntary Traktir Kopi Banner */}
+      <VaultCard
+        onClick={() => setModal('donate')}
+        className="p-0 overflow-hidden border-nem-amber/40 relative"
+      >
+        <div className="flex items-center gap-4 p-4">
+          <img
+            src="/assets/warm_coffee.jpg"
+            alt="Traktir Kopi"
+            className="w-16 h-16 rounded-xl object-cover border border-nem-amber/30 shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-vault-text flex items-center gap-1.5">
+              <Coffee className="w-4 h-4 text-nem-amber" />
+              <span>Traktir Kopi (Opsional)</span>
+            </p>
+            <p className="text-xs text-vault-text-secondary mt-0.5">
+              XemVault gratis & tanpa iklan. Dukung pengembangan lewat USDT (BEP-20) atau XEM Mainnet.
+            </p>
+          </div>
+          <ChevronRight className="w-5 h-5 text-vault-text-tertiary shrink-0" />
+        </div>
+      </VaultCard>
+
+      {/* Regional & Appearance */}
+      <div className="space-y-2.5">
+        <p className="text-xs font-semibold uppercase tracking-wider text-vault-text-tertiary px-1">
+          Bahasa, Mata Uang & Tampilan
+        </p>
+
+        <VaultCard
+          onClick={() => {
+            setSearch('');
+            setModal('lang');
+          }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Globe className="w-5 h-5 text-nem-teal shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-vault-text">Bahasa Aplikasi</p>
+                <p className="text-xs text-vault-text-secondary truncate">
+                  {activeLang.nativeName} ({preferences.followDeviceLanguage ? 'Otomatis' : activeLang.code})
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+          </div>
+        </VaultCard>
+
+        <VaultCard
+          onClick={() => {
+            setSearch('');
+            setModal('currency');
+          }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Coins className="w-5 h-5 text-nem-amber shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-vault-text">Mata Uang Fiat</p>
+                <p className="text-xs text-vault-text-secondary">{preferences.fiatCurrencyCode}</p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+          </div>
+        </VaultCard>
+
+        <VaultCard>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3">
+              <Palette className="w-5 h-5 text-nem-cyan shrink-0" />
+              <div>
+                <p className="text-sm font-semibold text-vault-text">Tema Warna</p>
+                <p className="text-xs text-vault-text-secondary">Obsidian Dark / Pearl Light</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(['DARK', 'LIGHT', 'SYSTEM'] as ThemeMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setThemeMode(mode)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                    preferences.themeMode === mode
+                      ? 'bg-nem-teal text-slate-950 border-nem-teal font-semibold'
+                      : 'bg-vault-elevated text-vault-text-secondary border-vault-border'
+                  }`}
+                >
+                  {mode === 'DARK' ? 'Gelap' : mode === 'LIGHT' ? 'Terang' : 'Sistem'}
+                </button>
+              ))}
+            </div>
+          </div>
+        </VaultCard>
+
+        <VaultCard>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3">
+              <Monitor className="w-5 h-5 text-nem-teal shrink-0" />
+              <div>
+                <p className="text-sm font-semibold text-vault-text">Ukuran Layar Dompet</p>
+                <p className="text-xs text-vault-text-secondary">
+                  {preferences.layoutWidth === 'FULL'
+                    ? 'Penuh — seluruh layar dompet mengikuti lebar monitor (100%)'
+                    : preferences.layoutWidth === 'MEDIUM'
+                      ? 'Sedang — seluruh layar dompet terpusat & teks lebih ringkas'
+                      : 'Kecil — seluruh layar dompet seukuran ponsel (ringkas)'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {([
+                { id: 'FULL', label: 'Full' },
+                { id: 'MEDIUM', label: 'Sedang' },
+                { id: 'COMPACT', label: 'Kecil' },
+              ] as Array<{ id: LayoutWidth; label: string }>).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updatePrefs({ layoutWidth: opt.id })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                    preferences.layoutWidth === opt.id
+                      ? 'bg-nem-teal text-slate-950 border-nem-teal font-semibold'
+                      : 'bg-vault-elevated text-vault-text-secondary border-vault-border'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </VaultCard>
+      </div>
+
+      {/* Security & Privacy */}
+      <div className="space-y-2.5">
+        <p className="text-xs font-semibold uppercase tracking-wider text-vault-text-tertiary px-1">
+          Keamanan & Privasi
+        </p>
+
+        <VaultCard
+          onClick={() => {
+            setLockError('');
+            setModal('lock');
+          }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Lock className="w-5 h-5 text-nem-teal shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-vault-text">Kunci Aplikasi</p>
+                <p className="text-xs text-vault-text-secondary">
+                  {preferences.walletLockEnabled
+                    ? `Aktif (${preferences.walletLockType === 'PATTERN' ? 'Pola 3×3' : 'Password PBKDF2'})`
+                    : 'Nonaktif'}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+          </div>
+        </VaultCard>
+
+        <VaultCard>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Shield className="w-5 h-5 text-nem-cyan shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-vault-text">Pelindung Layar (Screen Shield)</p>
+                <p className="text-xs text-vault-text-secondary">
+                  Kaburkan konten sensitif saat tab tidak fokus
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => updatePrefs({ screenShieldEnabled: !preferences.screenShieldEnabled })}
+              className="text-nem-teal cursor-pointer shrink-0"
+              aria-label="Toggle screen shield"
+            >
+              {preferences.screenShieldEnabled ? (
+                <ToggleRight className="w-8 h-8" />
+              ) : (
+                <ToggleLeft className="w-8 h-8 text-vault-text-tertiary" />
+              )}
+            </button>
+          </div>
+        </VaultCard>
+
+        <VaultCard>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Bell className="w-5 h-5 text-nem-amber shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-vault-text">Notifikasi Transaksi</p>
+                <p className="text-xs text-vault-text-secondary">Tampilkan pemberitahuan aktivitas dompet</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => updatePrefs({ txNotificationsEnabled: !preferences.txNotificationsEnabled })}
+              className="text-nem-teal cursor-pointer shrink-0"
+              aria-label="Toggle notifications"
+            >
+              {preferences.txNotificationsEnabled ? (
+                <ToggleRight className="w-8 h-8" />
+              ) : (
+                <ToggleLeft className="w-8 h-8 text-vault-text-tertiary" />
+              )}
+            </button>
+          </div>
+        </VaultCard>
+
+        <VaultCard>
+          <div className="space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <HardDrive className="w-5 h-5 text-nem-teal shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-vault-text">Brankas Penyimpanan Lokal</p>
+                  <p className="text-xs text-vault-text-secondary">
+                    {storageEncrypted ? 'Terenkripsi penuh AES-256-GCM' : 'Menunggu enkripsi'} ·{' '}
+                    {KeystoreVault.getStorageBackendLabel()}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModal('wipe')}
+                className="px-2.5 py-1.5 rounded-lg bg-vault-error-bg text-vault-error border border-vault-error/30 text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                Hapus Data
+              </button>
+            </div>
+            <p className="text-[11px] text-vault-text-tertiary leading-relaxed pt-2 border-t border-vault-border">
+              Kunci privat, kontak, riwayat, API key bursa, dan pengaturan disimpan terenkripsi lokal di perangkat Anda
+              (bukan di server luar).
+            </p>
+          </div>
+        </VaultCard>
+      </div>
+
+      {/* Contacts, Update & About */}
+      <div className="space-y-2.5">
+        <p className="text-xs font-semibold uppercase tracking-wider text-vault-text-tertiary px-1">
+          Lainnya
+        </p>
+
+        <VaultCard onClick={() => setModal('contacts')}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Users className="w-5 h-5 text-nem-teal" />
+              <div>
+                <p className="text-sm font-semibold text-vault-text">Buku Kontak NEM</p>
+                <p className="text-xs text-vault-text-secondary">{contacts.length} kontak tersimpan</p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-vault-text-tertiary" />
+          </div>
+        </VaultCard>
+
+        <VaultCard onClick={() => void checkForAppUpdate(false)}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <RefreshCw className={`w-5 h-5 text-nem-cyan shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-vault-text">Periksa Update GitHub</p>
+                <p className="text-xs text-vault-text-secondary truncate">
+                  {updateInfo
+                    ? updateInfo.hasUpdate
+                      ? `Tersedia v${updateInfo.latestVersion}`
+                      : `Terbaru (v${updateInfo.latestVersion})`
+                    : updateError || `Versi saat ini v${APP_VERSION}`}
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-nem-teal shrink-0">Cek</span>
+          </div>
+        </VaultCard>
+
+        <VaultCard onClick={() => setModal('contact')}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Mail className="w-5 h-5 text-nem-amber" />
+              <div>
+                <p className="text-sm font-semibold text-vault-text">Hubungi Kami (Google Sheet)</p>
+                <p className="text-xs text-vault-text-secondary">Kirim masukan lewat webhook Apps Script</p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-vault-text-tertiary" />
+          </div>
+        </VaultCard>
+
+        <VaultCard onClick={() => setModal('about')}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Info className="w-5 h-5 text-vault-text-secondary" />
+              <div>
+                <p className="text-sm font-semibold text-vault-text">Tentang NEM & XemVault</p>
+                <p className="text-xs text-vault-text-secondary">Non-custodial • Open-source architecture</p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-vault-text-tertiary" />
+          </div>
+        </VaultCard>
+      </div>
+
+      {/* Language Modal */}
+      <ModalSheet open={modal === 'lang'} title="Pilih Bahasa" onClose={() => setModal(null)}>
+        <div className="space-y-3">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari bahasa…"
+            className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setLanguage('SYSTEM');
+              setModal(null);
+            }}
+            className="w-full text-left px-3 py-2.5 rounded-xl bg-vault-elevated border border-vault-border text-xs font-semibold text-nem-teal cursor-pointer"
+          >
+            🌐 Ikuti Bahasa Perangkat (Otomatis)
+          </button>
+          <div className="max-h-72 overflow-y-auto space-y-1">
+            {filteredLanguages.map((lang) => (
+              <button
+                key={lang.code}
+                type="button"
+                onClick={() => {
+                  setLanguage(lang.code);
+                  setModal(null);
+                }}
+                className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center justify-between text-sm cursor-pointer ${
+                  preferences.languageCode === lang.code && !preferences.followDeviceLanguage
+                    ? 'bg-nem-teal/15 text-nem-teal font-semibold'
+                    : 'hover:bg-vault-elevated text-vault-text'
+                }`}
+              >
+                <span>{lang.nativeName}</span>
+                <span className="text-[11px] font-mono text-vault-text-tertiary">{lang.code}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </ModalSheet>
+
+      {/* Currency Modal */}
+      <ModalSheet open={modal === 'currency'} title="Pilih Mata Uang Fiat" onClose={() => setModal(null)}>
+        <div className="space-y-3">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari USD, IDR, JPY, EUR…"
+            className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+          />
+          <div className="max-h-72 overflow-y-auto space-y-1">
+            {filteredCurrencies.map((c) => (
+              <button
+                key={c.code}
+                type="button"
+                onClick={() => {
+                  setFiatCurrency(c.code);
+                  setModal(null);
+                }}
+                className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center justify-between text-sm cursor-pointer ${
+                  preferences.fiatCurrencyCode === c.code
+                    ? 'bg-nem-teal/15 text-nem-teal font-semibold'
+                    : 'hover:bg-vault-elevated text-vault-text'
+                }`}
+              >
+                <span>
+                  {c.symbol} {c.name}
+                </span>
+                <span className="text-xs font-mono text-vault-text-tertiary">{c.code}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </ModalSheet>
+
+      {/* Wallet Lock Modal */}
+      <ModalSheet
+        open={modal === 'lock'}
+        title="Pengaturan Kunci Aplikasi"
+        subtitle="Password di-hash dengan PBKDF2-HMAC-SHA256 (100.000 iterasi)."
+        onClose={() => setModal(null)}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2">
+            {(['PASSWORD', 'PATTERN'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => {
+                  setLockTab(tab);
+                  setLockError('');
+                }}
+                className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                  lockTab === tab
+                    ? 'bg-nem-teal text-slate-950 border-nem-teal'
+                    : 'bg-vault-card text-vault-text-secondary border-vault-border'
+                }`}
+              >
+                {tab === 'PASSWORD' ? 'Password' : 'Pola 3×3'}
+              </button>
+            ))}
+          </div>
+
+          {lockTab === 'PASSWORD' ? (
+            <div className="space-y-1.5">
+              <label className="text-xs text-vault-text-secondary block">Password Baru (min. 6 karakter)</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Masukkan password kuat…"
+                className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs text-vault-text-secondary text-center">Pilih minimal 4 titik berurutan:</p>
+              <PatternGrid selected={newPattern} onChange={setNewPattern} />
+            </div>
+          )}
+
+          {lockError && (
+            <div className="p-3 rounded-xl bg-vault-error-bg text-vault-error text-xs">{lockError}</div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-2">
+            {preferences.walletLockEnabled ? (
+              <button
+                type="button"
+                onClick={() => {
+                  disableWalletLock();
+                  setModal(null);
+                }}
+                className="px-3.5 py-2.5 rounded-xl bg-vault-error-bg text-vault-error text-xs font-semibold cursor-pointer"
+              >
+                Nonaktifkan Kunci
+              </button>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={() => void handleSaveLock()}
+              className="px-4 py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Simpan Kunci
+            </button>
+          </div>
+        </div>
+      </ModalSheet>
+
+      {/* Contacts Modal */}
+      <ModalSheet open={modal === 'contacts'} title="Buku Kontak NEM" onClose={() => setModal(null)}>
+        <div className="space-y-4">
+          <form onSubmit={handleAddContact} className="space-y-2.5 p-3 rounded-xl bg-vault-card border border-vault-border">
+            <input
+              type="text"
+              value={cName}
+              onChange={(e) => setCName(e.target.value)}
+              placeholder="Nama kontak"
+              required
+              className="w-full px-3 py-2 rounded-lg bg-vault-bg border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <input
+              type="text"
+              value={cAddr}
+              onChange={(e) => setCAddr(e.target.value)}
+              placeholder="Alamat NEM (N… / T…)"
+              required
+              className="w-full px-3 py-2 rounded-lg bg-vault-bg border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={cNote}
+                onChange={(e) => setCNote(e.target.value)}
+                placeholder="Catatan (opsional)"
+                className="flex-1 px-3 py-2 rounded-lg bg-vault-bg border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-nem-teal text-slate-950 text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Simpan
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2 max-h-60 overflow-y-auto">
+            {contacts.length === 0 ? (
+              <p className="text-xs text-vault-text-tertiary text-center py-4">Belum ada kontak tersimpan.</p>
+            ) : (
+              contacts.map((c) => (
+                <div
+                  key={c.id}
+                  className="p-3 rounded-xl bg-vault-card border border-vault-border flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-vault-text truncate">{c.name}</p>
+                    <p className="text-[11px] font-mono text-vault-text-secondary break-all">{c.address}</p>
+                    {c.note && <p className="text-[11px] text-vault-text-tertiary mt-0.5">{c.note}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteContact(c.id)}
+                    className="p-1.5 rounded-lg text-vault-error hover:bg-vault-error-bg cursor-pointer shrink-0"
+                    aria-label="Hapus kontak"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </ModalSheet>
+
+      {/* About Modal */}
+      <ModalSheet open={modal === 'about'} title="Tentang XemVault" onClose={() => setModal(null)}>
+        <div className="space-y-3 text-xs text-vault-text-secondary leading-relaxed">
+          <div className="flex items-center gap-3 p-3 rounded-xl bg-vault-card border border-vault-border">
+            <img src="/assets/img_xem_balance_logo.png" alt="NEM" className="w-10 h-10 object-contain" />
+            <div>
+              <p className="text-sm font-bold text-vault-text">XemVault Web v{APP_VERSION}</p>
+              <p className="text-[11px] text-nem-teal">NEM (XEM) NIS1 Non-Custodial Wallet</p>
+            </div>
+          </div>
+          <p>
+            XemVault adalah dompet NEM (XEM) non-custodial yang menjalankan kriptografi Ed25519-Keccak,
+            BIP-39 mnemonic, dan pengamanan amplop cadangan pasca-kuantum (FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65)
+            langsung di perangkat Anda.
+          </p>
+          <p>
+            Kunci privat dienkripsi dengan AES-256-GCM melalui Web Crypto API dan tidak pernah dikirim ke server mana pun.
+            Server proxy internal hanya meneruskan permintaan baca/siar ke node NIS1 dan bursa yang diizinkan.
+          </p>
+          {updateInfo?.releasePageUrl && (
+            <a
+              href={updateInfo.releasePageUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-nem-teal font-semibold hover:underline"
+            >
+              <span>Buka Rilis GitHub</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+        </div>
+      </ModalSheet>
+
+      {/* Contact Us Modal */}
+      <ModalSheet
+        open={modal === 'contact'}
+        title="Hubungi Kami"
+        subtitle="Kirim pesan ke Google Sheet via webhook Apps Script."
+        onClose={() => setModal(null)}
+      >
+        <form onSubmit={handleSubmitContactUs} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-xs text-vault-text-secondary block">URL Webhook Google Apps Script</label>
+            <input
+              type="url"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder="https://script.google.com/macros/s/…/exec"
+              required
+              className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={senderName}
+              onChange={(e) => setSenderName(e.target.value)}
+              placeholder="Nama Anda"
+              className="px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <input
+              type="text"
+              value={senderContact}
+              onChange={(e) => setSenderContact(e.target.value)}
+              placeholder="Email / Telegram"
+              className="px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <textarea
+            value={msgBody}
+            onChange={(e) => setMsgBody(e.target.value)}
+            placeholder="Tulis pesan atau laporan bug…"
+            rows={4}
+            required
+            className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+          />
+          <button
+            type="submit"
+            disabled={sendingMsg}
+            className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs disabled:opacity-50 cursor-pointer"
+          >
+            {sendingMsg ? 'Mengirim…' : 'Kirim Pesan'}
+          </button>
+
+          <details className="pt-2 border-t border-vault-border">
+            <summary className="text-[11px] font-medium text-vault-text-tertiary cursor-pointer">
+              Lihat kode snippet Google Apps Script
+            </summary>
+            <div className="mt-2 space-y-2">
+              <pre className="p-2.5 rounded-lg bg-vault-bg border border-vault-border text-[10px] font-mono text-vault-text-secondary overflow-x-auto">
+                {APPS_SCRIPT_SNIPPET}
+              </pre>
+              <CopyInlineButton value={APPS_SCRIPT_SNIPPET} label="Salin Snippet" onCopied={emitToast} />
+            </div>
+          </details>
+        </form>
+      </ModalSheet>
+
+      {/* Voluntary Coffee Donation Modal */}
+      <ModalSheet
+        open={modal === 'donate'}
+        title="Traktir Kopi (Sukarela)"
+        subtitle="100% opsional — semua fitur XemVault tetap gratis selamanya."
+        onClose={() => setModal(null)}
+      >
+        <div className="space-y-4">
+          <div className="relative rounded-2xl overflow-hidden border border-nem-amber/30 h-28">
+            <img src="/assets/warm_coffee.jpg" alt="Kopi hangat" className="w-full h-full object-cover" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent flex items-end p-3">
+              <p className="text-xs font-medium text-white">
+                Terima kasih telah mendukung pengembangan open-source XemVault!
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="p-3 rounded-xl bg-vault-card border border-vault-border space-y-2 text-center">
+              <p className="text-xs font-bold text-vault-text">{SupportDonationConfig.USDT_NETWORK_LABEL}</p>
+              <img
+                src="/assets/qr_usdt_bep20.png"
+                alt="QR USDT BEP-20"
+                className="w-32 h-32 mx-auto rounded-lg bg-white p-1"
+              />
+              <p className="font-mono text-[10px] text-vault-text-secondary break-all">
+                {SupportDonationConfig.USDT_BEP20_ADDRESS}
+              </p>
+              <CopyInlineButton
+                value={SupportDonationConfig.USDT_BEP20_ADDRESS}
+                label="Salin USDT"
+                onCopied={emitToast}
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-vault-card border border-vault-border space-y-2 text-center">
+              <p className="text-xs font-bold text-vault-text">{SupportDonationConfig.XEM_NETWORK_LABEL}</p>
+              <img
+                src="/assets/qr_xem_mainnet.png"
+                alt="QR XEM Mainnet"
+                className="w-32 h-32 mx-auto rounded-lg bg-white p-1"
+              />
+              <p className="font-mono text-[10px] text-vault-text-secondary break-all">
+                {SupportDonationConfig.XEM_MAINNET_ADDRESS}
+              </p>
+              <CopyInlineButton
+                value={SupportDonationConfig.XEM_MAINNET_ADDRESS}
+                label="Salin XEM"
+                onCopied={emitToast}
+              />
+            </div>
+          </div>
+        </div>
+      </ModalSheet>
+
+      {/* Confirm Wipe Local Storage Modal */}
+      <ModalSheet
+        open={modal === 'wipe'}
+        title="Hapus Semua Data Lokal?"
+        subtitle="Tindakan ini menghapus seluruh wallet, kontak, riwayat, API key bursa, dan kunci enkripsi dari perangkat ini."
+        onClose={() => setModal(null)}
+      >
+        <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error leading-relaxed">
+            Pastikan Anda sudah mencadangkan <strong>frasa pemulihan 24-kata</strong> atau <strong>private key</strong> Anda
+            sebelum menghapus. Data yang dihapus tidak bisa dipulihkan tanpa cadangan.
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setModal(null)}
+              className="px-4 py-2 rounded-xl bg-vault-card border border-vault-border text-xs font-semibold text-vault-text cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void wipeAllLocalData();
+                setModal(null);
+              }}
+              className="px-4 py-2 rounded-xl bg-vault-error text-white text-xs font-semibold cursor-pointer"
+            >
+              Ya, Hapus Bersih
+            </button>
+          </div>
+        </div>
+      </ModalSheet>
+    </div>
+  );
+};

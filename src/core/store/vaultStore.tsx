@@ -1,0 +1,1229 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  APP_VERSION,
+  DEFAULT_CONTACT_SHEET_URL,
+  DEFAULT_SERVICE_FEE_ADDRESS,
+  NEM_DEFAULT_MAINNET_URL,
+  NEM_SEED_NODES,
+  type AppUpdateCheckResult,
+  type ContactEntity,
+  type HarvestRecordEntity,
+  type MarketState,
+  type NemNetworkId,
+  type NodeEntity,
+  type PayoutRuleEntity,
+  type PostQuantumBackupBundle,
+  type SecurityAuditReport,
+  type ThemeMode,
+  type TransactionEntity,
+  type VaultPreferences,
+  type WalletAccountEntity,
+} from '../types.ts';
+import { WorldCatalog } from '../i18n/worldCatalog.ts';
+import { NemAddressValidator } from '../security/nemAddressValidator.ts';
+import { NemCryptoEngine, type SignedNemTransaction } from '../security/nemCryptoEngine.ts';
+import { KeystoreVault } from '../security/keystoreVault.ts';
+import { QuantumVaultEngine, PQ_ALGO_TAG } from '../security/quantumVaultEngine.ts';
+import { WalletSecurityAuditor } from '../security/walletSecurityAuditor.ts';
+import { WalletLockManager } from '../security/walletLockManager.ts';
+import { NemNisClient } from '../network/nemNisClient.ts';
+import { checkLatestGithubRelease, fetchLiveMarketPrices } from '../network/marketAndUtils.ts';
+
+const STORAGE_KEY = 'xemvault_state_v1';
+
+const DEFAULT_PREFS: VaultPreferences = {
+  autoNodeEnabled: true,
+  selectedNetwork: 'MAINNET',
+  activeNodeUrl: NEM_DEFAULT_MAINNET_URL,
+  defaultNodeUrl: NEM_DEFAULT_MAINNET_URL,
+  syncIntervalSeconds: 60,
+  lastGlobalSyncMs: 0,
+  highSpeedParallelSync: true,
+  serviceFeeEnabled: false,
+  serviceFeeAddress: DEFAULT_SERVICE_FEE_ADDRESS,
+  serviceFeeMode: 'PERCENT',
+  serviceFeePercent: 0.25,
+  serviceFeeFixedMicro: 500_000,
+  serviceFeeMinMicro: 100_000,
+  serviceFeeMaxMicro: 25_000_000,
+  verifiedFeeReceivedMicro: 0,
+  verifiedFeeTxCount: 0,
+  lastFeeSyncMs: 0,
+  languageCode: WorldCatalog.resolveDeviceLanguageCode(),
+  followDeviceLanguage: true,
+  fiatCurrencyCode: 'IDR',
+  themeMode: 'DARK',
+  layoutWidth: 'FULL',
+  screenShieldEnabled: true,
+  txNotificationsEnabled: true,
+  txNotificationSoundEnabled: true,
+  autoCheckUpdatesEnabled: true,
+  contactSheetUrl: DEFAULT_CONTACT_SHEET_URL,
+  walletLockEnabled: false,
+  walletLockType: 'NONE',
+  lockPasswordHash: '',
+  lockPasswordSalt: '',
+  lockPatternHash: '',
+  lockPatternSalt: '',
+  lockBiometricEnabled: false,
+  autoLockOnBackground: true,
+  cachedXemUsdPrice: 0,
+  cachedXemChange24h: 0,
+  cachedFxRatesJson: '',
+  lastPriceSyncMs: 0,
+  poloniexApiKeyEnc: '',
+  poloniexApiSecretEnc: '',
+  gateIoApiKeyEnc: '',
+  gateIoApiSecretEnc: '',
+  coincheckApiKeyEnc: '',
+  coincheckApiSecretEnc: '',
+  yobitApiKeyEnc: '',
+  yobitApiSecretEnc: '',
+  bitbnsApiKeyEnc: '',
+  bitbnsApiSecretEnc: '',
+  zaifApiKeyEnc: '',
+  zaifApiSecretEnc: '',
+};
+
+function buildSeedNodes(): NodeEntity[] {
+  return NEM_SEED_NODES.map((s) => ({
+    url: s.url,
+    name: s.name,
+    region: s.region,
+    network: s.network,
+    isCustom: false,
+    isDefault: Boolean(s.isDefaultSeed),
+    isTls: s.url.startsWith('https://'),
+    online: false,
+    latencyMs: 0,
+    blockHeight: 0,
+    nodeVersion: 'NIS1',
+    lastCheckedMs: 0,
+    statusMessage: 'Belum dipindai',
+  }));
+}
+
+interface PersistedState {
+  preferences: VaultPreferences;
+  nodes: NodeEntity[];
+  wallets: WalletAccountEntity[];
+  transactions: TransactionEntity[];
+  harvests: HarvestRecordEntity[];
+  payoutRules: PayoutRuleEntity[];
+  contacts: ContactEntity[];
+}
+
+function buildDefaultState(): PersistedState {
+  return {
+    preferences: DEFAULT_PREFS,
+    nodes: buildSeedNodes(),
+    wallets: [],
+    transactions: [],
+    harvests: [],
+    payoutRules: [],
+    contacts: [],
+  };
+}
+
+function parsePersistedJson(rawJson: string): PersistedState {
+  const parsed = JSON.parse(rawJson) as Partial<PersistedState>;
+  const nodes = parsed.nodes?.length ? parsed.nodes : buildSeedNodes();
+  return {
+    preferences: { ...DEFAULT_PREFS, ...(parsed.preferences || {}) },
+    nodes,
+    wallets: parsed.wallets || [],
+    transactions: parsed.transactions || [],
+    harvests: parsed.harvests || [],
+    payoutRules: parsed.payoutRules || [],
+    contacts: parsed.contacts || [],
+  };
+}
+
+async function loadPersistedStateAsync(): Promise<{
+  state: PersistedState;
+  wasMigrated: boolean;
+  integrityError: string | null;
+}> {
+  await KeystoreVault.init();
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return { state: buildDefaultState(), wasMigrated: false, integrityError: null };
+    }
+    if (KeystoreVault.isSealedEnvelope(raw)) {
+      const json = await KeystoreVault.openEnvelope(raw);
+      return { state: parsePersistedJson(json), wasMigrated: false, integrityError: null };
+    }
+    // Seamless one-time migration from legacy plaintext JSON to AES-256-GCM sealed envelope
+    const migrated = parsePersistedJson(raw);
+    const sealed = await KeystoreVault.sealEnvelope(JSON.stringify(migrated));
+    localStorage.setItem(STORAGE_KEY, sealed);
+    return { state: migrated, wasMigrated: true, integrityError: null };
+  } catch {
+    return {
+      state: buildDefaultState(),
+      wasMigrated: false,
+      integrityError: 'Data penyimpanan lokal gagal diverifikasi (kemungkinan rusak atau dimodifikasi).',
+    };
+  }
+}
+
+export type SyncStatus =
+  | { kind: 'idle' }
+  | { kind: 'scanning'; label: string }
+  | { kind: 'synced'; message: string }
+  | { kind: 'error'; message: string };
+
+interface VaultContextValue {
+  preferences: VaultPreferences;
+  nodes: NodeEntity[];
+  networkNodes: NodeEntity[];
+  activeNode: NodeEntity | null;
+  wallets: WalletAccountEntity[];
+  activeWallet: WalletAccountEntity | null;
+  transactions: TransactionEntity[];
+  harvests: HarvestRecordEntity[];
+  payoutRules: PayoutRuleEntity[];
+  contacts: ContactEntity[];
+  syncStatus: SyncStatus;
+  market: MarketState;
+  auditReport: SecurityAuditReport | null;
+  isAuditing: boolean;
+  isBroadcasting: boolean;
+  isCheckingUpdate: boolean;
+  updateInfo: AppUpdateCheckResult | null;
+  updateError: string | null;
+  toastMessage: string | null;
+  isHydrated: boolean;
+  storageEncrypted: boolean;
+  storageIntegrityWarning: string | null;
+  emitToast: (msg: string) => void;
+  dismissToast: () => void;
+  wipeAllLocalData: () => Promise<void>;
+
+  // Actions
+  scanNodesAndSync: (silent?: boolean) => Promise<void>;
+  discoverNodesFromNemScan: () => Promise<void>;
+  refreshMarketPrices: (silent?: boolean) => Promise<void>;
+  selectNetwork: (network: NemNetworkId) => void;
+  toggleAutoNode: (enabled: boolean) => void;
+  selectNode: (url: string) => void;
+  addCustomNode: (name: string, url: string, network: NemNetworkId) => Promise<{ ok: boolean; message: string }>;
+  deleteCustomNode: (url: string) => void;
+
+  addWalletWithSecurity: (params: {
+    label: string;
+    address: string;
+    privateKeyHex: string | null;
+    pqProtected?: boolean;
+    hasMnemonicBackup?: boolean;
+    pqFingerprint?: string;
+    derivationIndex?: number;
+  }) => Promise<{ ok: boolean; message: string }>;
+  switchWallet: (address: string) => void;
+  renameWallet: (address: string, newLabel: string) => { ok: boolean; message: string };
+  deleteWallet: (address: string) => void;
+  convertWalletToWatchOnly: (address: string) => void;
+
+  sendXemTransfer: (params: {
+    recipient: string;
+    amountXemStr: string;
+    message: string;
+  }) => Promise<{ ok: boolean; message: string; txHash?: string }>;
+  signTransferOffline: (params: {
+    recipient: string;
+    amountXemStr: string;
+    message: string;
+    nemTimestamp?: number;
+  }) => Promise<{ ok: boolean; message: string; signed?: SignedNemTransaction }>;
+  broadcastSignedTransaction: (dataHex: string, signatureHex: string) => Promise<{ ok: boolean; message: string; txHash?: string }>;
+  fetchNetworkTimeSeconds: () => Promise<number>;
+
+  saveContact: (id: number, name: string, address: string, note: string) => { ok: boolean; message: string };
+  deleteContact: (id: number) => void;
+
+  addPayoutRule: (nodeUrl: string, nodeName: string, payoutAddress: string, minXem: number, endpointUrl: string) => void;
+  togglePayoutAutoSync: (id: number, enabled: boolean) => void;
+  deletePayoutRule: (id: number) => void;
+  syncPayoutRulesNow: () => Promise<void>;
+  toggleParallelSync: (enabled: boolean) => void;
+  setSyncIntervalSeconds: (sec: number) => void;
+
+  runDeepSecurityAudit: (silent?: boolean) => Promise<SecurityAuditReport>;
+  preparePostQuantumBackup: (wallet: WalletAccountEntity) => Promise<PostQuantumBackupBundle>;
+  confirmPostQuantumBackup: (address: string, pqFingerprint: string) => void;
+
+  updatePrefs: (patch: Partial<VaultPreferences>) => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  setLanguage: (code: string) => void;
+  setFiatCurrency: (code: string) => void;
+  enablePasswordLock: (password: string, bio: boolean) => Promise<{ ok: boolean; message: string }>;
+  enablePatternLock: (dots: number[], bio: boolean) => Promise<{ ok: boolean; message: string }>;
+  disableWalletLock: () => void;
+  checkForAppUpdate: (silent?: boolean) => Promise<void>;
+}
+
+const VaultContext = createContext<VaultContextValue | null>(null);
+
+export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<PersistedState>(buildDefaultState);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [storageEncrypted, setStorageEncrypted] = useState(false);
+  const [storageIntegrityWarning, setStorageIntegrityWarning] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({ kind: 'idle' });
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
+  const [auditReport, setAuditReport] = useState<SecurityAuditReport | null>(null);
+  const [isAuditing, setIsAuditing] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [market, setMarket] = useState<MarketState>({
+    xemUsdPrice: 0,
+    change24hPercent: 0,
+    priceSource: '—',
+    fxRates: { USD: 1.0 },
+    isLoading: false,
+    lastUpdatedMs: 0,
+  });
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const toastTimerRef = useRef<number | null>(null);
+  const writeSeqRef = useRef(0);
+  const skipNextPersistRef = useRef(false);
+
+  // Hydrate & decrypt sealed local vault storage once on boot
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const result = await loadPersistedStateAsync();
+      if (cancelled) return;
+      skipNextPersistRef.current = true;
+      setState(result.state);
+      setStorageIntegrityWarning(result.integrityError);
+      setStorageEncrypted(!result.integrityError);
+      if (result.state.preferences.cachedXemUsdPrice > 0) {
+        let fx: Record<string, number> = { USD: 1.0 };
+        try {
+          if (result.state.preferences.cachedFxRatesJson) {
+            fx = { USD: 1.0, ...(JSON.parse(result.state.preferences.cachedFxRatesJson) as Record<string, number>) };
+          }
+        } catch {
+          // ignore
+        }
+        setMarket({
+          xemUsdPrice: result.state.preferences.cachedXemUsdPrice,
+          change24hPercent: result.state.preferences.cachedXemChange24h || 0,
+          priceSource: 'Cache',
+          fxRates: fx,
+          isLoading: false,
+          lastUpdatedMs: result.state.preferences.lastPriceSyncMs || 0,
+        });
+      }
+      setIsHydrated(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist every state change as an authenticated AES-256-GCM encrypted envelope
+  useEffect(() => {
+    if (!isHydrated) return;
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
+    }
+    const seq = ++writeSeqRef.current;
+    const snapshot = JSON.stringify(state);
+    void (async () => {
+      try {
+        const sealed = await KeystoreVault.sealEnvelope(snapshot);
+        if (seq !== writeSeqRef.current) return;
+        localStorage.setItem(STORAGE_KEY, sealed);
+        setStorageEncrypted(true);
+      } catch {
+        // storage quota or Web Crypto error
+      }
+    })();
+  }, [isHydrated, state]);
+
+  // Apply theme class to <html>
+  useEffect(() => {
+    const mode = state.preferences.themeMode;
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true;
+    const useDark = mode === 'DARK' || (mode === 'SYSTEM' && prefersDark);
+    document.documentElement.classList.toggle('dark', useDark);
+  }, [state.preferences.themeMode]);
+
+  // Apply RTL direction based on language
+  useEffect(() => {
+    const lang = WorldCatalog.findLanguage(state.preferences.languageCode);
+    document.documentElement.dir = lang.isRtl ? 'rtl' : 'ltr';
+    document.documentElement.lang = lang.code;
+  }, [state.preferences.languageCode]);
+
+  const emitToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3500);
+  }, []);
+
+  const dismissToast = useCallback(() => setToastMessage(null), []);
+
+  const updatePrefs = useCallback((patch: Partial<VaultPreferences>) => {
+    setState((prev) => ({ ...prev, preferences: { ...prev.preferences, ...patch } }));
+  }, []);
+
+  const networkNodes = useMemo(
+    () => state.nodes.filter((n) => n.network === state.preferences.selectedNetwork),
+    [state.nodes, state.preferences.selectedNetwork],
+  );
+
+  const activeNode = useMemo(() => {
+    return (
+      state.nodes.find((n) => n.url === state.preferences.activeNodeUrl) ||
+      networkNodes.find((n) => n.isDefault) ||
+      networkNodes[0] ||
+      null
+    );
+  }, [state.nodes, state.preferences.activeNodeUrl, networkNodes]);
+
+  const activeWallet = useMemo(() => {
+    return state.wallets.find((w) => w.isActive) || state.wallets[0] || null;
+  }, [state.wallets]);
+
+  const activeTransactions = useMemo(() => {
+    if (!activeWallet) return [];
+    return state.transactions
+      .filter((t) => t.walletAddress === activeWallet.address)
+      .sort((a, b) => b.nemTimestamp - a.nemTimestamp);
+  }, [state.transactions, activeWallet]);
+
+  const activeHarvests = useMemo(() => {
+    if (!activeWallet) return [];
+    return state.harvests
+      .filter((h) => h.walletAddress === activeWallet.address)
+      .sort((a, b) => b.height - a.height);
+  }, [state.harvests, activeWallet]);
+
+  const refreshMarketPrices = useCallback(
+    async (silent = false) => {
+      setMarket((m) => ({ ...m, isLoading: true }));
+      try {
+        const snap = await fetchLiveMarketPrices();
+        setMarket(snap);
+        setState((prev) => ({
+          ...prev,
+          preferences: {
+            ...prev.preferences,
+            cachedXemUsdPrice: snap.xemUsdPrice,
+            cachedXemChange24h: snap.change24hPercent,
+            cachedFxRatesJson: JSON.stringify(snap.fxRates),
+            lastPriceSyncMs: snap.lastUpdatedMs,
+          },
+        }));
+        if (!silent) emitToast(`Harga XEM diperbarui dari ${snap.priceSource}`);
+      } catch (err) {
+        setMarket((m) => ({ ...m, isLoading: false }));
+        if (!silent) emitToast(err instanceof Error ? err.message : 'Gagal memuat harga XEM');
+      }
+    },
+    [emitToast],
+  );
+
+  const syncWalletFromNode = useCallback(async (nodeUrl: string, wallet: WalletAccountEntity) => {
+    try {
+      const [accRes, txList, harvList] = await Promise.all([
+        NemNisClient.getAccount(nodeUrl, wallet.address),
+        NemNisClient.getTransfers(nodeUrl, wallet.address).catch(() => []),
+        NemNisClient.getHarvests(nodeUrl, wallet.address).catch(() => []),
+      ]);
+
+      const updatedWallet: WalletAccountEntity = {
+        ...wallet,
+        balanceMicro: accRes.account?.balance ?? wallet.balanceMicro,
+        vestedBalanceMicro: accRes.account?.vestedBalance ?? wallet.vestedBalanceMicro,
+        importance: accRes.account?.importance ?? wallet.importance,
+        harvestedBlocks: accRes.account?.harvestedBlocks ?? wallet.harvestedBlocks,
+        remoteHarvestStatus: accRes.meta?.remoteStatus || 'INACTIVE',
+        publicKey: accRes.account?.publicKey || wallet.publicKey,
+        lastSyncedMs: Date.now(),
+      };
+
+      const mappedTxs: TransactionEntity[] = txList
+        .map((pair) => {
+          const tx = pair.transaction;
+          if (!tx) return null;
+          const inner = tx.otherTrans || tx;
+          const senderPub = inner.signer || tx.signer || '';
+          let senderAddr = '';
+          try {
+            if (senderPub && senderPub.length === 64) {
+              senderAddr = NemCryptoEngine.deriveAddressFromPublicKeyHex(senderPub, wallet.network);
+            }
+          } catch {
+            // ignore
+          }
+          const recipientAddr = NemAddressValidator.normalizeAddress(inner.recipient || '');
+          const isOut = senderAddr === wallet.address;
+          const isIn = recipientAddr === wallet.address;
+          const direction: 'IN' | 'OUT' | 'SELF' = isOut && isIn ? 'SELF' : isOut ? 'OUT' : 'IN';
+          const counterparty = direction === 'OUT' ? recipientAddr : senderAddr || recipientAddr;
+          const msgRaw = inner.message?.type === 1 ? NemAddressValidator.decodeNemPlainMessage(inner.message?.payload) : inner.message?.payload ? '(pesan terenkripsi)' : '';
+          return {
+            txHash: pair.meta?.hash?.data || `${pair.meta?.id || Date.now()}`,
+            walletAddress: wallet.address,
+            direction,
+            counterparty,
+            amountMicro: inner.amount ?? 0,
+            feeMicro: tx.fee ?? inner.fee ?? 0,
+            message: msgRaw,
+            blockHeight: pair.meta?.height ?? 0,
+            nemTimestamp: tx.timeStamp ?? 0,
+            senderAddress: senderAddr,
+            recipientAddress: recipientAddr,
+            signerPublicKey: senderPub,
+            txType: tx.type ?? 257,
+            deadline: tx.deadline ?? 0,
+          } satisfies TransactionEntity;
+        })
+        .filter((x): x is TransactionEntity => Boolean(x));
+
+      const mappedHarvests: HarvestRecordEntity[] = harvList.map((h) => ({
+        harvestId: h.id,
+        walletAddress: wallet.address,
+        height: h.height,
+        totalFeeMicro: h.totalFee,
+        nemTimestamp: h.timeStamp,
+        blockHash: h.hash?.data || '',
+        syncedFromNodeUrl: nodeUrl,
+      }));
+
+      setState((prev) => {
+        const otherTxs = prev.transactions.filter((t) => t.walletAddress !== wallet.address);
+        const otherHarv = prev.harvests.filter((h) => h.walletAddress !== wallet.address);
+        return {
+          ...prev,
+          wallets: prev.wallets.map((w) => (w.address === wallet.address ? updatedWallet : w)),
+          transactions: [...otherTxs, ...mappedTxs],
+          harvests: [...otherHarv, ...mappedHarvests],
+        };
+      });
+    } catch {
+      // swallow per-wallet sync failure gracefully
+    }
+  }, []);
+
+  const scanNodesAndSync = useCallback(
+    async (silent = false) => {
+      const current = stateRef.current;
+      const targetNet = current.preferences.selectedNetwork;
+      const targets = current.nodes.filter((n) => n.network === targetNet);
+      if (!silent) setSyncStatus({ kind: 'scanning', label: 'Memindai node NIS1 & sinkronisasi blok…' });
+
+      const probeResults = await Promise.all(targets.map((n) => NemNisClient.probeNode(n.url)));
+      const now = Date.now();
+      const mapByUrl = new Map(probeResults.map((r) => [r.url, r]));
+
+      let chosenUrl = current.preferences.activeNodeUrl;
+      const onlineOnes = probeResults.filter((r) => r.online);
+      if (onlineOnes.length > 0 && current.preferences.autoNodeEnabled) {
+        onlineOnes.sort((a, b) => {
+          if (a.isTls !== b.isTls) return Number(b.isTls) - Number(a.isTls);
+          if (b.blockHeight !== a.blockHeight) return b.blockHeight - a.blockHeight;
+          return a.latencyMs - b.latencyMs;
+        });
+        chosenUrl = onlineOnes[0].url;
+      }
+
+      setState((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          const r = mapByUrl.get(n.url);
+          if (!r) return n;
+          return {
+            ...n,
+            online: r.online,
+            latencyMs: r.latencyMs,
+            blockHeight: r.blockHeight,
+            nodeVersion: r.nodeVersion,
+            lastCheckedMs: now,
+            statusMessage: r.statusMessage,
+            isTls: r.isTls,
+          };
+        }),
+        preferences: {
+          ...prev.preferences,
+          activeNodeUrl: chosenUrl,
+          lastGlobalSyncMs: now,
+        },
+      }));
+
+      const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
+      if (wallet && onlineOnes.length > 0) {
+        await syncWalletFromNode(chosenUrl, wallet);
+      }
+
+      if (onlineOnes.length > 0) {
+        const msg = `${onlineOnes.length}/${targets.length} node aktif`;
+        setSyncStatus({ kind: 'synced', message: msg });
+        if (!silent) emitToast(`Sinkron selesai — ${msg}`);
+      } else {
+        setSyncStatus({ kind: 'error', message: 'Tidak ada node online yang merespon' });
+        if (!silent) emitToast('Tidak ada node online yang merespon saat ini');
+      }
+    },
+    [emitToast, syncWalletFromNode],
+  );
+
+  const discoverNodesFromNemScan = useCallback(async () => {
+    const net = stateRef.current.preferences.selectedNetwork;
+    setSyncStatus({ kind: 'scanning', label: 'Mencari node live dari nemscan.io…' });
+    try {
+      const found = await NemNisClient.discoverNodes(net);
+      if (!found.length) {
+        emitToast('Belum ada node baru ditemukan dari nemscan.io.');
+        setSyncStatus({ kind: 'idle' });
+        return;
+      }
+      setState((prev) => {
+        const existingUrls = new Set(prev.nodes.map((n) => n.url));
+        const additions: NodeEntity[] = found
+          .filter((d) => !existingUrls.has(d.url))
+          .map((d) => ({
+            url: d.url,
+            name: d.name,
+            region: d.region,
+            network: d.network,
+            isCustom: false,
+            isDefault: false,
+            isTls: d.isTls,
+            online: false,
+            latencyMs: 0,
+            blockHeight: 0,
+            nodeVersion: 'NIS1',
+            lastCheckedMs: 0,
+            statusMessage: 'Baru ditemukan',
+          }));
+        return { ...prev, nodes: [...prev.nodes, ...additions] };
+      });
+      emitToast(`${found.length} node diperiksa dari nemscan.io`);
+      await scanNodesAndSync(true);
+    } catch (err) {
+      emitToast(err instanceof Error ? err.message : 'Gagal mencari node');
+      setSyncStatus({ kind: 'idle' });
+    }
+  }, [emitToast, scanNodesAndSync]);
+
+  const selectNetwork = useCallback((network: NemNetworkId) => {
+    setState((prev) => {
+      const firstNode = prev.nodes.find((n) => n.network === network);
+      return {
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          selectedNetwork: network,
+          activeNodeUrl: firstNode?.url || prev.preferences.activeNodeUrl,
+        },
+      };
+    });
+  }, []);
+
+  const toggleAutoNode = useCallback((enabled: boolean) => {
+    updatePrefs({ autoNodeEnabled: enabled });
+  }, [updatePrefs]);
+
+  const selectNode = useCallback((url: string) => {
+    updatePrefs({ activeNodeUrl: url, autoNodeEnabled: false });
+    emitToast('Node aktif diubah secara manual');
+  }, [emitToast, updatePrefs]);
+
+  const addCustomNode = useCallback(async (name: string, rawUrl: string, network: NemNetworkId) => {
+    try {
+      const validUrl = NemAddressValidator.validateNodeUrl(rawUrl);
+      const node: NodeEntity = {
+        url: validUrl,
+        name: name.trim() || new URL(validUrl).hostname,
+        region: 'Custom Node',
+        network,
+        isCustom: true,
+        isDefault: false,
+        isTls: NemAddressValidator.isSecureHttps(validUrl),
+        online: false,
+        latencyMs: 0,
+        blockHeight: 0,
+        nodeVersion: 'NIS1',
+        lastCheckedMs: 0,
+        statusMessage: 'Belum dipindai',
+      };
+      setState((prev) => ({
+        ...prev,
+        nodes: [...prev.nodes.filter((n) => n.url !== validUrl), node],
+      }));
+      const probe = await NemNisClient.probeNode(validUrl);
+      setState((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => (n.url === validUrl ? { ...n, ...probe } : n)),
+      }));
+      return { ok: true, message: probe.online ? `Node ditambahkan & aktif (${probe.latencyMs}ms)` : 'Node ditambahkan (belum online)' };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'URL node tidak valid' };
+    }
+  }, []);
+
+  const deleteCustomNode = useCallback((url: string) => {
+    setState((prev) => ({
+      ...prev,
+      nodes: prev.nodes.filter((n) => !(n.url === url && n.isCustom)),
+    }));
+    emitToast('Node kustom dihapus');
+  }, [emitToast]);
+
+  const addWalletWithSecurity = useCallback(
+    async (params: {
+      label: string;
+      address: string;
+      privateKeyHex: string | null;
+      pqProtected?: boolean;
+      hasMnemonicBackup?: boolean;
+      pqFingerprint?: string;
+      derivationIndex?: number;
+    }) => {
+      try {
+        const cleanAddr = NemAddressValidator.normalizeAddress(params.address);
+        const network = NemAddressValidator.detectNetwork(cleanAddr);
+        if (!network) return { ok: false, message: 'Alamat NEM tidak valid (40 karakter Base32 diawali N/T).' };
+        let encKey: string | null = null;
+        let pubKey: string | null = null;
+        if (params.privateKeyHex) {
+          const derived = NemCryptoEngine.deriveFromPrivateKeyHex(params.privateKeyHex, network);
+          if (derived.address !== cleanAddr) {
+            return { ok: false, message: 'Private key tidak cocok dengan alamat NEM.' };
+          }
+          pubKey = derived.publicKeyHex;
+          encKey = await KeystoreVault.encrypt(NemCryptoEngine.normalizePrivateKeyHex(params.privateKeyHex));
+        }
+
+        const wallet: WalletAccountEntity = {
+          address: cleanAddr,
+          label: params.label.trim() || `Wallet ${cleanAddr.slice(0, 6)}`,
+          network,
+          hasEncryptedKey: Boolean(encKey),
+          encryptedPrivateKey: encKey,
+          publicKey: pubKey,
+          balanceMicro: 0,
+          vestedBalanceMicro: 0,
+          importance: 0,
+          harvestedBlocks: 0,
+          remoteHarvestStatus: 'INACTIVE',
+          lastSyncedMs: 0,
+          isActive: true,
+          pqProtected: Boolean(params.pqProtected),
+          hasMnemonicBackup: Boolean(params.hasMnemonicBackup),
+          pqFingerprint: params.pqFingerprint || '',
+          derivationIndex: params.derivationIndex || 0,
+        };
+
+        setState((prev) => ({
+          ...prev,
+          wallets: [...prev.wallets.filter((w) => w.address !== cleanAddr).map((w) => ({ ...w, isActive: false })), wallet],
+          preferences: { ...prev.preferences, selectedNetwork: network },
+        }));
+
+        const node = activeNode || stateRef.current.nodes.find((n) => n.network === network);
+        if (node) void syncWalletFromNode(node.url, wallet);
+        return { ok: true, message: `Wallet "${wallet.label}" berhasil ditambahkan.` };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Gagal menambahkan wallet' };
+      }
+    },
+    [activeNode, syncWalletFromNode],
+  );
+
+  const switchWallet = useCallback(
+    (address: string) => {
+      const target = stateRef.current.wallets.find((w) => w.address === address);
+      if (!target) return;
+      setState((prev) => ({
+        ...prev,
+        wallets: prev.wallets.map((w) => ({ ...w, isActive: w.address === address })),
+        preferences: { ...prev.preferences, selectedNetwork: target.network },
+      }));
+      const node = stateRef.current.nodes.find((n) => n.url === stateRef.current.preferences.activeNodeUrl && n.online) ||
+        stateRef.current.nodes.find((n) => n.network === target.network);
+      if (node) void syncWalletFromNode(node.url, target);
+    },
+    [syncWalletFromNode],
+  );
+
+  const renameWallet = useCallback((address: string, newLabel: string) => {
+    const clean = newLabel.trim();
+    if (!clean) return { ok: false, message: 'Nama wallet tidak boleh kosong.' };
+    setState((prev) => ({
+      ...prev,
+      wallets: prev.wallets.map((w) => (w.address === address ? { ...w, label: clean } : w)),
+    }));
+    emitToast('Nama wallet diperbarui');
+    return { ok: true, message: 'Nama wallet diperbarui' };
+  }, [emitToast]);
+
+  const deleteWallet = useCallback((address: string) => {
+    setState((prev) => {
+      const remaining = prev.wallets.filter((w) => w.address !== address);
+      if (remaining.length > 0 && !remaining.some((w) => w.isActive)) {
+        remaining[0] = { ...remaining[0], isActive: true };
+      }
+      return {
+        ...prev,
+        wallets: remaining,
+        transactions: prev.transactions.filter((t) => t.walletAddress !== address),
+        harvests: prev.harvests.filter((h) => h.walletAddress !== address),
+      };
+    });
+    emitToast('Wallet dihapus dari perangkat');
+  }, [emitToast]);
+
+  const convertWalletToWatchOnly = useCallback((address: string) => {
+    setState((prev) => ({
+      ...prev,
+      wallets: prev.wallets.map((w) =>
+        w.address === address ? { ...w, hasEncryptedKey: false, encryptedPrivateKey: null } : w,
+      ),
+    }));
+    emitToast('Wallet diubah menjadi Watch-Only (kunci privat dihapus)');
+  }, [emitToast]);
+
+  const fetchNetworkTimeSeconds = useCallback(async (): Promise<number> => {
+    const node = activeNode;
+    if (node) {
+      try {
+        return await NemNisClient.getNetworkTimeSeconds(node.url);
+      } catch {
+        // fallback below
+      }
+    }
+    return Math.floor(Date.now() / 1000) - 1427587585;
+  }, [activeNode]);
+
+  const sendXemTransfer = useCallback(
+    async (params: { recipient: string; amountXemStr: string; message: string }) => {
+      if (!activeWallet || !activeWallet.encryptedPrivateKey) {
+        return { ok: false, message: 'Wallet aktif tidak memiliki kunci privat (watch-only).' };
+      }
+      const node = activeNode;
+      if (!node) return { ok: false, message: 'Tidak ada node NIS1 aktif.' };
+
+      const micro = NemAddressValidator.parseXemToMicro(params.amountXemStr);
+      if (!micro) return { ok: false, message: 'Jumlah XEM tidak valid.' };
+
+      setIsBroadcasting(true);
+      try {
+        const privHex = await KeystoreVault.decrypt(activeWallet.encryptedPrivateKey);
+        const nemTs = await fetchNetworkTimeSeconds();
+        const feeMicro = NemAddressValidator.calculateNis1FeeMicro(micro, params.message);
+        const signed = NemCryptoEngine.buildAndSignTransfer({
+          privateKeyHex: privHex,
+          network: activeWallet.network,
+          recipientAddress: params.recipient,
+          amountMicro: micro,
+          plainMessage: params.message,
+          feeMicro,
+          nemTimestamp: nemTs,
+        });
+        const res = await NemNisClient.announceTransaction(node.url, signed.dataHex, signed.signatureHex);
+        if (res.code !== 1) {
+          return { ok: false, message: res.message || 'Transaksi ditolak node.' };
+        }
+        const txHash = res.transactionHash?.data || '';
+        emitToast('Transaksi berhasil dikirim ke jaringan NEM!');
+        void syncWalletFromNode(node.url, activeWallet);
+        return { ok: true, message: 'Transaksi berhasil disiarkan!', txHash };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengirim transaksi.' };
+      } finally {
+        setIsBroadcasting(false);
+      }
+    },
+    [activeNode, activeWallet, emitToast, fetchNetworkTimeSeconds, syncWalletFromNode],
+  );
+
+  const signTransferOffline = useCallback(
+    async (params: { recipient: string; amountXemStr: string; message: string; nemTimestamp?: number }) => {
+      if (!activeWallet || !activeWallet.encryptedPrivateKey) {
+        return { ok: false, message: 'Wallet aktif watch-only — tidak dapat menandatangani.' };
+      }
+      const micro = NemAddressValidator.parseXemToMicro(params.amountXemStr);
+      if (!micro) return { ok: false, message: 'Jumlah XEM tidak valid.' };
+      try {
+        const privHex = await KeystoreVault.decrypt(activeWallet.encryptedPrivateKey);
+        const ts = params.nemTimestamp && params.nemTimestamp > 0 ? params.nemTimestamp : Math.floor(Date.now() / 1000) - 1427587585;
+        const feeMicro = NemAddressValidator.calculateNis1FeeMicro(micro, params.message);
+        const signed = NemCryptoEngine.buildAndSignTransfer({
+          privateKeyHex: privHex,
+          network: activeWallet.network,
+          recipientAddress: params.recipient,
+          amountMicro: micro,
+          plainMessage: params.message,
+          feeMicro,
+          nemTimestamp: ts,
+        });
+        return { ok: true, message: 'Transaksi ditandatangani secara offline!', signed };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Gagal tanda tangan offline.' };
+      }
+    },
+    [activeWallet],
+  );
+
+  const broadcastSignedTransaction = useCallback(
+    async (dataHex: string, signatureHex: string) => {
+      const node = activeNode;
+      if (!node) return { ok: false, message: 'Pilih node aktif terlebih dahulu.' };
+      setIsBroadcasting(true);
+      try {
+        const summary = NemCryptoEngine.verifySignedTransfer(dataHex, signatureHex);
+        if (!summary.signatureValid) {
+          return { ok: false, message: 'Tanda tangan transaksi tidak valid! Broadcast dibatalkan.' };
+        }
+        const res = await NemNisClient.announceTransaction(node.url, dataHex, signatureHex);
+        if (res.code !== 1) return { ok: false, message: res.message || 'Broadcast ditolak node.' };
+        emitToast('Signed TX berhasil disiarkan ke node!');
+        if (activeWallet) void syncWalletFromNode(node.url, activeWallet);
+        return { ok: true, message: 'Berhasil disiarkan!', txHash: res.transactionHash?.data || '' };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : 'Gagal broadcast.' };
+      } finally {
+        setIsBroadcasting(false);
+      }
+    },
+    [activeNode, activeWallet, emitToast, syncWalletFromNode],
+  );
+
+  const saveContact = useCallback((id: number, name: string, rawAddr: string, note: string) => {
+    const cleanName = name.trim();
+    const cleanAddr = NemAddressValidator.normalizeAddress(rawAddr);
+    const net = NemAddressValidator.detectNetwork(cleanAddr);
+    if (!cleanName) return { ok: false, message: 'Nama kontak wajib diisi.' };
+    if (!net) return { ok: false, message: 'Alamat NEM tidak valid (40 karakter Base32).' };
+    setState((prev) => {
+      if (id > 0) {
+        return {
+          ...prev,
+          contacts: prev.contacts.map((c) => (c.id === id ? { ...c, name: cleanName, address: cleanAddr, network: net, note: note.trim() } : c)),
+        };
+      }
+      const nextId = (prev.contacts.reduce((m, c) => Math.max(m, c.id), 0) || 0) + 1;
+      return {
+        ...prev,
+        contacts: [...prev.contacts, { id: nextId, name: cleanName, address: cleanAddr, network: net, note: note.trim(), createdAtMs: Date.now() }],
+      };
+    });
+    emitToast(id > 0 ? 'Kontak diperbarui' : 'Kontak disimpan');
+    return { ok: true, message: 'Kontak tersimpan' };
+  }, [emitToast]);
+
+  const deleteContact = useCallback((id: number) => {
+    setState((prev) => ({ ...prev, contacts: prev.contacts.filter((c) => c.id !== id) }));
+    emitToast('Kontak dihapus');
+  }, [emitToast]);
+
+  const addPayoutRule = useCallback(
+    (nodeUrl: string, nodeName: string, payoutAddress: string, minXem: number, endpointUrl: string) => {
+      setState((prev) => {
+        const nextId = (prev.payoutRules.reduce((m, r) => Math.max(m, r.id), 0) || 0) + 1;
+        const rule: PayoutRuleEntity = {
+          id: nextId,
+          nodeUrl,
+          nodeName: nodeName || nodeUrl,
+          payoutAddress: NemAddressValidator.normalizeAddress(payoutAddress),
+          minThresholdMicro: Math.max(100_000, Math.round(minXem * 1_000_000)),
+          syncIntervalMinutes: 15,
+          payoutEndpointUrl: endpointUrl.trim(),
+          autoSyncEnabled: true,
+          lastPingCode: 0,
+          lastPingLatencyMs: 0,
+          lastCheckedMs: 0,
+          statusLabel: 'Siap dipindai',
+          trackedRewardMicro: 0,
+        };
+        return { ...prev, payoutRules: [...prev.payoutRules, rule] };
+      });
+      emitToast('Aturan monitor payout ditambahkan');
+    },
+    [emitToast],
+  );
+
+  const togglePayoutAutoSync = useCallback((id: number, enabled: boolean) => {
+    setState((prev) => ({
+      ...prev,
+      payoutRules: prev.payoutRules.map((r) => (r.id === id ? { ...r, autoSyncEnabled: enabled } : r)),
+    }));
+  }, []);
+
+  const deletePayoutRule = useCallback((id: number) => {
+    setState((prev) => ({ ...prev, payoutRules: prev.payoutRules.filter((r) => r.id !== id) }));
+    emitToast('Aturan payout dihapus');
+  }, [emitToast]);
+
+  const syncPayoutRulesNow = useCallback(async () => {
+    const rules = stateRef.current.payoutRules;
+    if (!rules.length) {
+      emitToast('Belum ada aturan payout untuk disinkronkan.');
+      return;
+    }
+    const updated = await Promise.all(
+      rules.map(async (r) => {
+        try {
+          const pingUrl = r.payoutEndpointUrl || r.nodeUrl;
+          const ping = await NemNisClient.pingPayoutEndpoint(pingUrl);
+          return {
+            ...r,
+            lastPingCode: ping.code,
+            lastPingLatencyMs: ping.latencyMs,
+            lastCheckedMs: Date.now(),
+            statusLabel: ping.code >= 200 && ping.code < 400 ? `Online (${ping.latencyMs}ms)` : `HTTP ${ping.code}`,
+          };
+        } catch {
+          return { ...r, lastCheckedMs: Date.now(), statusLabel: 'Tidak terjangkau' };
+        }
+      }),
+    );
+    setState((prev) => ({ ...prev, payoutRules: updated }));
+    emitToast('Status aturan payout diperbarui');
+  }, [emitToast]);
+
+  const toggleParallelSync = useCallback((enabled: boolean) => updatePrefs({ highSpeedParallelSync: enabled }), [updatePrefs]);
+  const setSyncIntervalSeconds = useCallback((sec: number) => updatePrefs({ syncIntervalSeconds: Math.max(15, Math.min(3600, sec)) }), [updatePrefs]);
+
+  const runDeepSecurityAudit = useCallback(
+    async (silent = false) => {
+      setIsAuditing(true);
+      try {
+        const current = stateRef.current;
+        const report = await WalletSecurityAuditor.runDeepAudit(
+          current.preferences,
+          current.nodes,
+          current.wallets,
+          activeNode,
+        );
+        setAuditReport(report);
+        if (!silent) emitToast(`Audit selesai — Skor ${report.score}/100`);
+        return report;
+      } finally {
+        setIsAuditing(false);
+      }
+    },
+    [activeNode, emitToast],
+  );
+
+  const preparePostQuantumBackup = useCallback(async (wallet: WalletAccountEntity): Promise<PostQuantumBackupBundle> => {
+    if (!wallet.encryptedPrivateKey) throw new Error('Wallet ini tidak memiliki private key (watch-only).');
+    const privHex = await KeystoreVault.decrypt(wallet.encryptedPrivateKey);
+    const { fingerprintHex, envelope } = await QuantumVaultEngine.sealWithFreshHybridBundle(
+      JSON.stringify({ address: wallet.address, label: wallet.label, privateKeyHex: privHex, createdAt: new Date().toISOString() }),
+    );
+    return {
+      walletLabel: wallet.label,
+      walletAddress: wallet.address,
+      network: wallet.network,
+      pqFingerprint: fingerprintHex,
+      algorithm: PQ_ALGO_TAG,
+      sealedEnvelope: QuantumVaultEngine.serializeEnvelope(envelope),
+      privateKeyHex: privHex,
+    };
+  }, []);
+
+  const confirmPostQuantumBackup = useCallback((address: string, pqFingerprint: string) => {
+    setState((prev) => ({
+      ...prev,
+      wallets: prev.wallets.map((w) =>
+        w.address === address
+          ? { ...w, pqProtected: true, hasMnemonicBackup: true, pqFingerprint: pqFingerprint || w.pqFingerprint }
+          : w,
+      ),
+    }));
+    emitToast('Wallet disegel ML-KEM-1024 + ML-DSA-65 & cadangan terkonfirmasi');
+  }, [emitToast]);
+
+  const setThemeMode = useCallback((mode: ThemeMode) => updatePrefs({ themeMode: mode }), [updatePrefs]);
+  const setLanguage = useCallback((code: string) => {
+    if (code === 'SYSTEM') {
+      updatePrefs({ languageCode: WorldCatalog.resolveDeviceLanguageCode(), followDeviceLanguage: true });
+    } else {
+      updatePrefs({ languageCode: code, followDeviceLanguage: false });
+    }
+  }, [updatePrefs]);
+  const setFiatCurrency = useCallback((code: string) => updatePrefs({ fiatCurrencyCode: code.toUpperCase() }), [updatePrefs]);
+
+  const enablePasswordLock = useCallback(async (password: string, bio: boolean) => {
+    try {
+      WalletLockManager.validatePasswordStrength(password);
+      const hashed = await WalletLockManager.hashSecret(password);
+      updatePrefs({
+        walletLockEnabled: true,
+        walletLockType: 'PASSWORD',
+        lockPasswordHash: hashed.hashBase64,
+        lockPasswordSalt: hashed.saltBase64,
+        lockBiometricEnabled: bio,
+      });
+      return { ok: true, message: 'Kunci Password aktif (PBKDF2-HMAC-SHA256 100k iterasi)' };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengaktifkan password' };
+    }
+  }, [updatePrefs]);
+
+  const enablePatternLock = useCallback(async (dots: number[], bio: boolean) => {
+    try {
+      const encoded = WalletLockManager.validatePattern(dots);
+      const hashed = await WalletLockManager.hashSecret(encoded);
+      updatePrefs({
+        walletLockEnabled: true,
+        walletLockType: 'PATTERN',
+        lockPatternHash: hashed.hashBase64,
+        lockPatternSalt: hashed.saltBase64,
+        lockBiometricEnabled: bio,
+      });
+      return { ok: true, message: 'Kunci Pola 3×3 aktif!' };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengaktifkan pola' };
+    }
+  }, [updatePrefs]);
+
+  const disableWalletLock = useCallback(() => {
+    updatePrefs({
+      walletLockEnabled: false,
+      walletLockType: 'NONE',
+      lockPasswordHash: '',
+      lockPasswordSalt: '',
+      lockPatternHash: '',
+      lockPatternSalt: '',
+      lockBiometricEnabled: false,
+    });
+    emitToast('Kunci aplikasi dinonaktifkan');
+  }, [emitToast, updatePrefs]);
+
+  const checkForAppUpdate = useCallback(
+    async (silent = false) => {
+      setIsCheckingUpdate(true);
+      setUpdateError(null);
+      try {
+        const res = await checkLatestGithubRelease(APP_VERSION);
+        setUpdateInfo(res);
+        if (!silent) {
+          emitToast(res.hasUpdate ? `Update tersedia: v${res.latestVersion}` : `Aplikasi sudah versi terbaru (v${APP_VERSION})`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal memeriksa update';
+        setUpdateError(msg);
+        if (!silent) emitToast(msg);
+      } finally {
+        setIsCheckingUpdate(false);
+      }
+    },
+    [emitToast],
+  );
+
+  const wipeAllLocalData = useCallback(async () => {
+    writeSeqRef.current++;
+    skipNextPersistRef.current = true;
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    await KeystoreVault.resetKeystore();
+    await KeystoreVault.init();
+    setState(buildDefaultState());
+    setStorageIntegrityWarning(null);
+    setStorageEncrypted(true);
+    setAuditReport(null);
+    emitToast('Seluruh data penyimpanan lokal & kunci enkripsi telah dihapus bersih.');
+  }, [emitToast]);
+
+  // Initial boot sync (wait until encrypted local storage has been hydrated)
+  const bootedRef = useRef(false);
+  useEffect(() => {
+    if (!isHydrated || bootedRef.current) return;
+    bootedRef.current = true;
+    void refreshMarketPrices(true);
+    void scanNodesAndSync(true);
+    void runDeepSecurityAudit(true);
+    if (stateRef.current.preferences.autoCheckUpdatesEnabled) {
+      void checkForAppUpdate(true);
+    }
+  }, [isHydrated, checkForAppUpdate, refreshMarketPrices, runDeepSecurityAudit, scanNodesAndSync]);
+
+  const value: VaultContextValue = {
+    preferences: state.preferences,
+    nodes: state.nodes,
+    networkNodes,
+    activeNode,
+    wallets: state.wallets,
+    activeWallet,
+    transactions: activeTransactions,
+    harvests: activeHarvests,
+    payoutRules: state.payoutRules,
+    contacts: state.contacts,
+    syncStatus,
+    market,
+    auditReport,
+    isAuditing,
+    isBroadcasting,
+    isCheckingUpdate,
+    updateInfo,
+    updateError,
+    toastMessage,
+    isHydrated,
+    storageEncrypted,
+    storageIntegrityWarning,
+    emitToast,
+    dismissToast,
+    wipeAllLocalData,
+    scanNodesAndSync,
+    discoverNodesFromNemScan,
+    refreshMarketPrices,
+    selectNetwork,
+    toggleAutoNode,
+    selectNode,
+    addCustomNode,
+    deleteCustomNode,
+    addWalletWithSecurity,
+    switchWallet,
+    renameWallet,
+    deleteWallet,
+    convertWalletToWatchOnly,
+    sendXemTransfer,
+    signTransferOffline,
+    broadcastSignedTransaction,
+    fetchNetworkTimeSeconds,
+    saveContact,
+    deleteContact,
+    addPayoutRule,
+    togglePayoutAutoSync,
+    deletePayoutRule,
+    syncPayoutRulesNow,
+    toggleParallelSync,
+    setSyncIntervalSeconds,
+    runDeepSecurityAudit,
+    preparePostQuantumBackup,
+    confirmPostQuantumBackup,
+    updatePrefs,
+    setThemeMode,
+    setLanguage,
+    setFiatCurrency,
+    enablePasswordLock,
+    enablePatternLock,
+    disableWalletLock,
+    checkForAppUpdate,
+  };
+
+  return <VaultContext.Provider value={value}>{children}</VaultContext.Provider>;
+};
+
+export function useVault(): VaultContextValue {
+  const ctx = useContext(VaultContext);
+  if (!ctx) throw new Error('useVault must be used within VaultProvider');
+  return ctx;
+}

@@ -1,0 +1,192 @@
+import type { AppUpdateCheckResult, MarketState } from '../types.ts';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
+
+export async function fetchLiveMarketPrices(): Promise<MarketState> {
+  const resp = await fetch('/api/market/prices');
+  const data = (await resp.json()) as {
+    xemUsdPrice?: number;
+    change24hPercent?: number;
+    source?: string;
+    usdFxRates?: Record<string, number>;
+    fetchedAtMs?: number;
+    error?: string;
+  };
+  if (!resp.ok || !data.xemUsdPrice) {
+    throw new Error(data.error || 'Gagal memuat harga live XEM');
+  }
+  return {
+    xemUsdPrice: data.xemUsdPrice,
+    change24hPercent: data.change24hPercent ?? 0,
+    priceSource: data.source || 'Live',
+    fxRates: { USD: 1.0, ...(data.usdFxRates || {}) },
+    isLoading: false,
+    lastUpdatedMs: data.fetchedAtMs || Date.now(),
+  };
+}
+
+export function priceInCurrency(market: MarketState, currencyCode: string): number {
+  if (market.xemUsdPrice <= 0) return 0;
+  const upper = currencyCode.toUpperCase();
+  if (upper === 'USD') return market.xemUsdPrice;
+  const rate = market.fxRates[upper];
+  return rate ? market.xemUsdPrice * rate : 0;
+}
+
+export function normalizeVersion(raw: string): string {
+  return raw.trim().replace(/^v/i, '').split(/[-+]/)[0].trim();
+}
+
+export function isNewerVersion(latestTag: string, currentVersion: string): boolean {
+  const l = normalizeVersion(latestTag).split('.').map(Number);
+  const c = normalizeVersion(currentVersion).split('.').map(Number);
+  if (l.some(Number.isNaN) || c.some(Number.isNaN)) return false;
+  const len = Math.max(l.length, c.length);
+  for (let i = 0; i < len; i++) {
+    const lv = l[i] ?? 0;
+    const cv = c[i] ?? 0;
+    if (lv > cv) return true;
+    if (lv < cv) return false;
+  }
+  return false;
+}
+
+export async function checkLatestGithubRelease(currentVersion: string): Promise<AppUpdateCheckResult> {
+  const resp = await fetch(`/api/update/check?currentVersion=${encodeURIComponent(currentVersion)}`);
+  const json = (await resp.json()) as {
+    tag_name?: string;
+    name?: string;
+    body?: string;
+    html_url?: string;
+    assets?: Array<{ name?: string; browser_download_url?: string }>;
+    error?: string;
+  };
+  if (!resp.ok || !json.tag_name) {
+    throw new Error(json.error || 'Gagal memeriksa rilis GitHub');
+  }
+  const apk = (json.assets || []).find((a) => a.name?.toLowerCase().endsWith('.apk') && a.browser_download_url);
+  return {
+    currentVersion: normalizeVersion(currentVersion),
+    latestVersion: normalizeVersion(json.tag_name),
+    releaseTitle: json.name || `XemVault ${json.tag_name}`,
+    releaseNotes: (json.body || '').slice(0, 600),
+    releasePageUrl: json.html_url || 'https://github.com/soeb168/xemvault-nem-wallet/releases/latest',
+    apkDownloadUrl: apk?.browser_download_url || null,
+    hasUpdate: isNewerVersion(json.tag_name, currentVersion),
+    checkedAtMs: Date.now(),
+  };
+}
+
+export async function submitContactSheet(params: {
+  webhookUrl: string;
+  senderName: string;
+  senderContact: string;
+  message: string;
+  languageCode: string;
+  network: string;
+  appVersion: string;
+}): Promise<{ kind: 'sent' | 'browser'; message: string; url?: string }> {
+  const cleanMsg = params.message.trim();
+  if (cleanMsg.length < 3) throw new Error('Tulis pesan minimal 3 karakter.');
+  if (cleanMsg.length > 2000) throw new Error('Pesan maksimal 2000 karakter.');
+  const url = params.webhookUrl.trim();
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:') throw new Error('Link wajib menggunakan protokol https://');
+  if (parsed.hostname.toLowerCase() === 'docs.google.com') {
+    return {
+      kind: 'browser',
+      url,
+      message: 'Link docs.google.com dibuka di browser. Untuk simpan otomatis ke Google Sheet, gunakan URL Apps Script.',
+    };
+  }
+  const resp = await fetch('/api/contact/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      webhookUrl: url,
+      payload: {
+        timestamp: new Date().toISOString(),
+        name: params.senderName.trim().slice(0, 120),
+        contact: params.senderContact.trim().slice(0, 160),
+        message: cleanMsg,
+        language: params.languageCode,
+        network: params.network,
+        appVersion: params.appVersion,
+      },
+    }),
+  });
+  const data = (await resp.json()) as { ok?: boolean; error?: string; body?: string };
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.error || 'Server menolak permintaan webhook.');
+  }
+  return { kind: 'sent', message: 'Pesan terkirim ke Google Sheet Anda.' };
+}
+
+export async function generateQrDataUrl(text: string, width = 280): Promise<string> {
+  return QRCode.toDataURL(text, {
+    width,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#0B0F17', light: '#FFFFFF' },
+  });
+}
+
+export async function decodeQrFromImageFile(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Gagal membaca gambar QR');
+  ctx.drawImage(bitmap, 0, 0);
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+  // First try normal luminance
+  let code = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+  if (code?.data) return code.data;
+
+  // Fallback high-contrast inversion pass for dark-screen NanoWallet PC photos
+  const inv = new Uint8ClampedArray(imgData.data);
+  for (let i = 0; i < inv.length; i += 4) {
+    inv[i] = 255 - inv[i];
+    inv[i + 1] = 255 - inv[i + 1];
+    inv[i + 2] = 255 - inv[i + 2];
+  }
+  code = jsQR(inv, imgData.width, imgData.height);
+  if (code?.data) return code.data;
+  throw new Error('Tidak dapat mendeteksi kode QR pada gambar. Pastikan gambar jelas & tidak terpotong.');
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.style.position = 'fixed';
+    el.style.opacity = '0';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(el);
+    return ok;
+  }
+}
+
+export const APPS_SCRIPT_SNIPPET = `function doPost(e) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  var data = JSON.parse(e.postData.contents);
+  sheet.appendRow([
+    new Date(),
+    data.name || "",
+    data.contact || "",
+    data.message || "",
+    data.language || "",
+    data.network || "",
+    data.appVersion || ""
+  ]);
+  return ContentService
+    .createTextOutput(JSON.stringify({ ok: true }))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;

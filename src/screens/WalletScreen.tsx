@@ -1,0 +1,682 @@
+import React, { useState } from 'react';
+import {
+  RefreshCw,
+  ArrowUpRight,
+  ArrowDownLeft,
+  Users,
+  ShieldCheck,
+  Settings,
+  Wallet,
+  Lock,
+  Plus,
+  Pencil,
+  Server,
+  ChevronRight,
+  TrendingUp,
+  TrendingDown,
+  Globe,
+  Search,
+  Coffee,
+  CheckCircle2,
+  AlertTriangle,
+  Gamepad2,
+  Bitcoin,
+  Dices,
+  Coins,
+  ArrowRight,
+} from 'lucide-react';
+import type { TransactionEntity } from '../core/types.ts';
+import { useVault } from '../core/store/vaultStore.tsx';
+import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
+import { WorldCatalog } from '../core/i18n/worldCatalog.ts';
+import { getLocalizedStrings } from '../core/i18n/localizedStrings.ts';
+import { priceInCurrency } from '../core/network/marketAndUtils.ts';
+import { CopyInlineButton, ModalSheet, VaultCard } from '../components/Common.tsx';
+import { AddWalletModal } from '../components/AddWalletModal.tsx';
+
+export const WalletScreen: React.FC<{
+  onNavigateTab: (tab: 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem', transferSub?: number) => void;
+  onOpenSubScreen: (
+    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | 'btc-wallet' | 'casino' | 'xym-wallet' | 'swap-xym-xem',
+  ) => void;
+  onOpenDonate: () => void;
+  onLockNow: () => void;
+}> = ({ onNavigateTab, onOpenSubScreen, onOpenDonate, onLockNow }) => {
+  const v = useVault();
+  const s = getLocalizedStrings(v.preferences.languageCode);
+  const [showAddWallet, setShowAddWallet] = useState(false);
+  const [showRename, setShowRename] = useState(false);
+  const [renameText, setRenameText] = useState('');
+  const [showCurrencies, setShowCurrencies] = useState(false);
+  const [currencyQuery, setCurrencyQuery] = useState('');
+  const [selectedTx, setSelectedTx] = useState<TransactionEntity | null>(null);
+  const [showContacts, setShowContacts] = useState(false);
+  const [contactName, setContactName] = useState('');
+  const [contactAddr, setContactAddr] = useState('');
+  const [contactNote, setContactNote] = useState('');
+
+  const isScanning = v.syncStatus.kind === 'scanning';
+  const wallet = v.activeWallet;
+  const currency = v.preferences.fiatCurrencyCode;
+  const unitPrice = priceInCurrency(v.market, currency);
+  const balanceXem = (wallet?.balanceMicro ?? 0) / 1_000_000;
+  const fiatValue = balanceXem * unitPrice;
+  const isUp = v.market.change24hPercent >= 0;
+
+  const allCurrencies = WorldCatalog.getAllCurrencies(Object.keys(v.market.fxRates)).filter(
+    (c) =>
+      !currencyQuery.trim() ||
+      c.code.toLowerCase().includes(currencyQuery.toLowerCase()) ||
+      c.name.toLowerCase().includes(currencyQuery.toLowerCase()),
+  );
+
+  const openSaveContact = (prefillAddr = '') => {
+    setContactName('');
+    setContactAddr(prefillAddr);
+    setContactNote('');
+    setShowContacts(true);
+  };
+
+  return (
+    <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img src="/assets/ic_nem_notif_logo.png" alt="XemVault" className="w-8 h-8 rounded-lg object-contain shrink-0" />
+          <div className="min-w-0">
+            <h1 className="text-lg font-bold text-vault-text leading-tight truncate">XemVault</h1>
+            <div className="text-xs text-vault-text-secondary">
+              {v.preferences.selectedNetwork} · {v.wallets.length} Wallet
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onOpenSubScreen('wallets')}
+            title="Kelola Wallet"
+            className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-vault-text cursor-pointer"
+          >
+            <Wallet className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddWallet(true)}
+            title={s.addWallet}
+            className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-nem-teal cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          {v.preferences.walletLockEnabled && (
+            <button
+              type="button"
+              onClick={onLockNow}
+              title="Kunci Sekarang"
+              className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-nem-gold cursor-pointer"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onOpenSubScreen('audit')}
+            title={s.securityAudit}
+            className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-nem-cyan cursor-pointer"
+          >
+            <ShieldCheck className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenSubScreen('settings')}
+            title={s.settings}
+            className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-vault-text cursor-pointer"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Active Node Strip */}
+      <button
+        type="button"
+        onClick={() => onNavigateTab('nodes')}
+        className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors text-left cursor-pointer"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className={`p-2 rounded-xl ${v.activeNode?.online ? 'bg-nem-teal-dark text-nem-teal' : 'bg-nem-gold-dark text-nem-gold'}`}>
+            <Server className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-vault-text truncate">
+              {isScanning ? 'Memindai node NIS1…' : v.activeNode?.name || 'Mencari node…'}
+            </div>
+            <div className="text-[11px] text-vault-text-secondary">
+              {v.activeNode?.isTls ? 'HTTPS/TLS' : 'HTTP'} · {v.activeNode?.online ? `${v.activeNode.latencyMs}ms` : 'Offline'} ·{' '}
+              {v.preferences.autoNodeEnabled ? 'Auto' : 'Manual'}
+            </div>
+          </div>
+        </div>
+        <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+      </button>
+
+      {/* Hero Balance Card */}
+      {wallet ? (
+        <div className="relative overflow-hidden rounded-3xl border border-nem-teal/25 bg-vault-surface p-5 sm:p-6">
+          <img
+            src="/assets/img_vault_bg.jpg"
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none"
+          />
+          <div className="relative space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-10 h-10 object-contain shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-semibold text-vault-text truncate">{wallet.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameText(wallet.label);
+                        setShowRename(true);
+                      }}
+                      className="p-1 text-vault-text-secondary hover:text-vault-text cursor-pointer"
+                      aria-label="Ubah nama wallet"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="text-xs text-vault-text-secondary">
+                    {wallet.hasEncryptedKey ? (wallet.pqProtected ? 'Tahan Kuantum' : 'Keystore AES') : 'Watch-Only'} ·{' '}
+                    {wallet.network}
+                  </div>
+                </div>
+              </div>
+              <CopyInlineButton value={wallet.address} label={NemAddressValidator.shortenAddress(wallet.address)} onCopied={v.emitToast} />
+            </div>
+
+            <div>
+              <div className="text-xs text-vault-text-secondary">{s.totalBalance}</div>
+              <div className="text-3xl sm:text-4xl font-bold font-mono tabular-nums text-vault-text tracking-tight mt-0.5">
+                {NemAddressValidator.formatMicroXem(wallet.balanceMicro, 4)} <span className="text-lg text-nem-teal">XEM</span>
+              </div>
+              {unitPrice > 0 && (
+                <div className="text-sm font-mono tabular-nums text-vault-text-secondary mt-1">
+                  ≈ {WorldCatalog.formatFiatAmount(fiatValue, currency)} ({currency})
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="relative overflow-hidden rounded-3xl border border-vault-border bg-vault-surface p-6 text-center space-y-4">
+          <img
+            src="/assets/img_xem_coin_bg.jpg"
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover opacity-15 pointer-events-none"
+          />
+          <div className="relative space-y-3">
+            <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-14 h-14 mx-auto object-contain" />
+            <h2 className="text-xl font-bold text-vault-text">Selamat Datang di XemVault</h2>
+            <p className="text-xs text-vault-text-secondary max-w-md mx-auto">
+              Buat wallet NEM (XEM) baru dengan frasa kata 24-kata tahan kuantum atau impor QR dari NanoWallet PC Anda.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddWallet(true)}
+                className="px-5 py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 cursor-pointer"
+              >
+                {s.addWallet}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('nodes')}
+                className="px-4 py-2.5 rounded-xl bg-vault-elevated border border-vault-border text-vault-text font-medium text-sm hover:bg-vault-muted/40 cursor-pointer"
+              >
+                Jelajahi Node
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live XEM Price Banner */}
+      <VaultCard className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-xs text-vault-text-secondary flex items-center gap-1.5">
+            <span>{s.xemUnitPrice}</span>
+            <span aria-hidden="true">·</span>
+            <span>{v.market.priceSource}</span>
+          </div>
+          <div className="flex items-baseline gap-2.5 mt-0.5">
+            <span className="text-lg font-bold font-mono tabular-nums text-vault-text">
+              {unitPrice > 0 ? WorldCatalog.formatFiatAmount(unitPrice, currency, true) : 'Memuat…'}
+            </span>
+            {v.market.xemUsdPrice > 0 && (
+              <span className={`inline-flex items-center gap-1 text-xs font-mono font-semibold ${isUp ? 'text-nem-teal' : 'text-vault-error'}`}>
+                {isUp ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
+                {isUp ? '+' : ''}
+                {v.market.change24hPercent.toFixed(2)}%
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowCurrencies(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-vault-elevated border border-vault-border text-xs font-medium text-vault-text hover:bg-vault-muted/40 cursor-pointer"
+          >
+            <Globe className="w-3.5 h-3.5 text-nem-cyan" />
+            <span>{currency}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void v.refreshMarketPrices(false)}
+            disabled={v.market.isLoading}
+            className="p-2 rounded-xl bg-vault-elevated border border-vault-border text-nem-teal hover:bg-vault-muted/40 cursor-pointer disabled:opacity-50"
+            aria-label="Muat ulang harga"
+          >
+            <RefreshCw className={`w-4 h-4 ${v.market.isLoading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </VaultCard>
+
+      {/* Quick Action Bar */}
+      <div className="grid grid-cols-5 gap-2">
+        {[
+          { label: s.send, icon: ArrowUpRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark', onClick: () => onNavigateTab('transfer', 0) },
+          { label: s.receive, icon: ArrowDownLeft, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark', onClick: () => onNavigateTab('transfer', 1) },
+          { label: 'Game', icon: Gamepad2, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', onClick: () => onOpenSubScreen('game') },
+          { label: 'Kontak', icon: Users, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', onClick: () => openSaveContact('') },
+          { label: s.sync, icon: RefreshCw, color: 'text-vault-text', bg: 'bg-vault-elevated', onClick: () => void v.scanNodesAndSync(false) },
+        ].map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            onClick={item.onClick}
+            className="flex flex-col items-center gap-1.5 p-2.5 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors cursor-pointer"
+          >
+            <div className={`w-9 h-9 rounded-xl ${item.bg} flex items-center justify-center ${item.color}`}>
+              <item.icon className={`w-4 h-4 ${item.label === s.sync && isScanning ? 'animate-spin' : ''}`} />
+            </div>
+            <span className="text-[11px] font-medium text-vault-text truncate max-w-full">{item.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* Coming Soon Ecosystem Menus */}
+      <VaultCard className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-bold text-vault-text">Menu Ekosistem — Akan Datang</p>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-gold">Segera Hadir</span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {([
+            { id: 'btc-wallet', label: 'Wallet BTC', sub: 'Bitcoin', icon: Bitcoin, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
+            { id: 'xym-wallet', label: 'Wallet XYM', sub: 'Symbol', icon: Coins, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
+            { id: 'swap-xym-xem', label: 'Swap XYM → XEM', sub: 'Satu arah', icon: ArrowRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
+            { id: 'casino', label: 'Kasino XEM', sub: 'Hiburan', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
+          ] as const).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onOpenSubScreen(item.id)}
+                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-vault-surface border border-vault-border hover:border-nem-teal/40 hover:bg-vault-elevated transition-colors text-left cursor-pointer"
+              >
+                <div className={`w-8 h-8 rounded-lg ${item.bg} flex items-center justify-center shrink-0 ${item.color}`}>
+                  <Icon className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-vault-text truncate">{item.label}</div>
+                  <div className="text-[10px] text-nem-gold truncate">Akan datang</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </VaultCard>
+
+      {/* Prominent Visible Wallet Security Test Card */}
+      <VaultCard className="border-nem-teal/35 space-y-3">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-nem-teal-dark text-nem-teal flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-vault-text">Uji Keamanan Dompet (Live)</p>
+              <p className="text-[11px] text-vault-text-secondary">
+                {v.auditReport
+                  ? `Skor ${v.auditReport.score}/100 · ${v.auditReport.passCount} lolos, ${v.auditReport.warnCount} peringatan, ${v.auditReport.failCount} gagal`
+                  : 'Menjalankan uji mandiri kriptografi & keamanan…'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={v.isAuditing}
+              onClick={() => void v.runDeepSecurityAudit(false)}
+              className="px-3 py-1.5 rounded-lg bg-nem-teal text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              {v.isAuditing ? 'Menguji…' : 'Uji Sekarang'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenSubScreen('audit')}
+              className="px-2.5 py-1.5 rounded-lg bg-vault-elevated border border-vault-border text-xs font-medium text-nem-cyan hover:bg-vault-muted/40 cursor-pointer"
+            >
+              Detail →
+            </button>
+          </div>
+        </div>
+
+        {v.auditReport && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-vault-border">
+            {v.auditReport.checks.slice(0, 4).map((chk) => {
+              const ok = chk.severity === 'PASS';
+              return (
+                <div key={chk.id} className="flex items-center gap-2 text-[11px] text-vault-text-secondary">
+                  {ok ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-nem-teal shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-nem-gold shrink-0" />
+                  )}
+                  <span className="truncate">{chk.title}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </VaultCard>
+
+      {/* Voluntary Traktir Kopi Card */}
+      <VaultCard
+        onClick={onOpenDonate}
+        className="flex items-center gap-3 border-nem-gold/35 hover:border-nem-gold/60 p-3"
+      >
+        <img
+          src="/assets/warm_coffee.jpg"
+          alt="Traktir Kopi"
+          className="w-12 h-12 rounded-xl object-cover border border-nem-gold/30 shrink-0"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-bold text-vault-text flex items-center gap-1.5">
+            <Coffee className="w-3.5 h-3.5 text-nem-gold" />
+            <span>Traktir Kopi (Sukarela)</span>
+          </p>
+          <p className="text-[11px] text-vault-text-secondary truncate">
+            Gratis & tanpa iklan · Dukung via USDT (BEP-20) atau XEM
+          </p>
+        </div>
+        <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+      </VaultCard>
+
+      {/* Account Metrics */}
+      {wallet && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {[
+            { label: 'Vested', val: NemAddressValidator.formatMicroXem(wallet.vestedBalanceMicro, 0) },
+            { label: 'Importance', val: NemAddressValidator.formatImportance(wallet.importance) },
+            { label: 'Blok Harvest', val: String(wallet.harvestedBlocks) },
+            { label: 'Status Harvest', val: wallet.remoteHarvestStatus },
+          ].map((m) => (
+            <div key={m.label} className="p-3 rounded-2xl bg-vault-card border border-vault-border">
+              <div className="text-[11px] text-vault-text-tertiary">{m.label}</div>
+              <div className="text-sm font-mono font-semibold tabular-nums text-vault-text mt-0.5 truncate">{m.val}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Activity List */}
+      <div className="space-y-3 pt-1">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold text-vault-text">{s.onChainActivity}</h2>
+          <button
+            type="button"
+            onClick={() => onOpenSubScreen('payout')}
+            className="text-xs font-medium text-nem-cyan hover:underline cursor-pointer"
+          >
+            Monitor {s.payout} →
+          </button>
+        </div>
+
+        {v.transactions.length === 0 ? (
+          <VaultCard className="text-center py-8 space-y-1">
+            <div className="text-sm font-medium text-vault-text">Belum ada transaksi tercatat</div>
+            <p className="text-xs text-vault-text-tertiary">
+              {wallet ? 'Tekan Sinkron untuk mengambil riwayat terbaru dari node NIS1.' : 'Tambahkan wallet untuk memantau aktivitas on-chain.'}
+            </p>
+          </VaultCard>
+        ) : (
+          <div className="space-y-2">
+            {v.transactions.slice(0, 30).map((tx) => {
+              const isIn = tx.direction === 'IN';
+              return (
+                <button
+                  key={tx.txHash}
+                  type="button"
+                  onClick={() => setSelectedTx(tx)}
+                  className="w-full text-left p-3.5 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        isIn ? 'bg-nem-teal-dark text-nem-teal' : 'bg-nem-gold-dark text-nem-gold'
+                      }`}
+                    >
+                      {isIn ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-vault-text truncate">
+                        {isIn ? 'Terima XEM' : tx.direction === 'SELF' ? 'Self Transfer' : 'Kirim XEM'}
+                      </div>
+                      <div className="text-[11px] text-vault-text-secondary font-mono truncate">
+                        {NemAddressValidator.shortenAddress(tx.counterparty)} · {NemAddressValidator.formatNemTimestamp(tx.nemTimestamp)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className={`text-sm font-mono font-bold tabular-nums shrink-0 ${isIn ? 'text-nem-teal' : 'text-vault-text'}`}>
+                    {isIn ? '+' : '-'}
+                    {NemAddressValidator.formatMicroXem(tx.amountMicro, 4)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Modals */}
+      <AddWalletModal
+        open={showAddWallet}
+        defaultNetwork={v.preferences.selectedNetwork}
+        onClose={() => setShowAddWallet(false)}
+        onSubmit={v.addWalletWithSecurity}
+        onNotify={v.emitToast}
+      />
+
+      <ModalSheet open={showRename} title="Ubah Nama Wallet" onClose={() => setShowRename(false)}>
+        <div className="space-y-3">
+          <input
+            value={renameText}
+            onChange={(e) => setRenameText(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              if (wallet) {
+                v.renameWallet(wallet.address, renameText);
+                setShowRename(false);
+              }
+            }}
+            className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm cursor-pointer"
+          >
+            Simpan Nama
+          </button>
+        </div>
+      </ModalSheet>
+
+      <ModalSheet open={showCurrencies} title={s.allCurrencies} onClose={() => setShowCurrencies(false)}>
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-vault-text-tertiary absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={currencyQuery}
+              onChange={(e) => setCurrencyQuery(e.target.value)}
+              placeholder="Cari USD, IDR, JPY, EUR…"
+              className="w-full pl-9 pr-3 py-2 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <div className="max-h-80 overflow-y-auto space-y-1">
+            {allCurrencies.map((c) => {
+              const ratePrice = priceInCurrency(v.market, c.code);
+              const selected = c.code === currency;
+              return (
+                <button
+                  key={c.code}
+                  type="button"
+                  onClick={() => {
+                    v.setFiatCurrency(c.code);
+                    setShowCurrencies(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left cursor-pointer ${
+                    selected ? 'bg-nem-teal-dark text-nem-teal' : 'hover:bg-vault-elevated text-vault-text'
+                  }`}
+                >
+                  <div>
+                    <div className="text-sm font-semibold">{c.code} · {c.symbol}</div>
+                    <div className="text-xs text-vault-text-secondary">{c.name}</div>
+                  </div>
+                  <div className="text-xs font-mono tabular-nums">
+                    {ratePrice > 0 ? WorldCatalog.formatFiatAmount(ratePrice, c.code, true) : '—'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </ModalSheet>
+
+      <ModalSheet
+        open={Boolean(selectedTx)}
+        title="Detail Transaksi On-Chain"
+        onClose={() => setSelectedTx(null)}
+      >
+        {selectedTx && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3.5 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between">
+              <span className="text-vault-text-secondary">Jumlah</span>
+              <span className="text-base font-mono font-bold text-nem-teal">
+                {NemAddressValidator.formatMicroXem(selectedTx.amountMicro, 6, true)}
+              </span>
+            </div>
+            {[
+              { label: 'TXID / Hash', value: selectedTx.txHash },
+              { label: 'Pengirim', value: selectedTx.senderAddress || '—' },
+              { label: 'Penerima', value: selectedTx.recipientAddress || '—' },
+              { label: 'Public Key Signer', value: selectedTx.signerPublicKey || '—' },
+              { label: 'Biaya Jaringan', value: NemAddressValidator.formatMicroXem(selectedTx.feeMicro, 6, true) },
+              { label: 'Blok', value: `#${selectedTx.blockHeight}` },
+              { label: 'Waktu', value: NemAddressValidator.formatNemTimestamp(selectedTx.nemTimestamp) },
+              { label: 'Pesan', value: selectedTx.message || '(tanpa pesan)' },
+            ].map((row) => (
+              <div key={row.label} className="space-y-1">
+                <div className="text-vault-text-tertiary">{row.label}</div>
+                <div className="font-mono text-vault-text break-all bg-vault-card border border-vault-border rounded-lg p-2">
+                  {row.value}
+                </div>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2 pt-2">
+              <CopyInlineButton value={selectedTx.txHash} label="Salin Hash" onCopied={v.emitToast} />
+              {selectedTx.counterparty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cp = selectedTx.counterparty;
+                    setSelectedTx(null);
+                    openSaveContact(cp);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-nem-gold-dark text-nem-gold text-xs font-semibold cursor-pointer"
+                >
+                  Simpan ke Kontak
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </ModalSheet>
+
+      <ModalSheet open={showContacts} title="Kontak Wallet" onClose={() => setShowContacts(false)}>
+        <div className="space-y-4">
+          <div className="space-y-2 p-3.5 rounded-xl bg-vault-card border border-vault-border">
+            <div className="text-xs font-semibold text-vault-text">Tambah Kontak Baru</div>
+            <input
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              placeholder="Nama kontak"
+              className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <input
+              value={contactAddr}
+              onChange={(e) => setContactAddr(e.target.value)}
+              placeholder="Alamat NEM (N… / T…)"
+              className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <input
+              value={contactNote}
+              onChange={(e) => setContactNote(e.target.value)}
+              placeholder="Catatan opsional"
+              className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const res = v.saveContact(0, contactName, contactAddr, contactNote);
+                if (res.ok) {
+                  setContactName('');
+                  setContactAddr('');
+                  setContactNote('');
+                } else v.emitToast(res.message);
+              }}
+              className="w-full py-2 rounded-lg bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Simpan Kontak
+            </button>
+          </div>
+          <div className="space-y-2 max-h-60 overflow-y-auto">
+            {v.contacts.length === 0 ? (
+              <div className="text-xs text-vault-text-tertiary text-center py-4">Belum ada kontak tersimpan.</div>
+            ) : (
+              v.contacts.map((c) => (
+                <div key={c.id} className="p-3 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-vault-text">{c.name}</div>
+                    <div className="text-[11px] font-mono text-vault-text-secondary truncate">{c.address}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <CopyInlineButton value={c.address} label="Salin" onCopied={v.emitToast} />
+                    <button
+                      type="button"
+                      onClick={() => v.deleteContact(c.id)}
+                      className="text-xs text-vault-error px-2 py-1 hover:underline cursor-pointer"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </ModalSheet>
+    </div>
+  );
+};

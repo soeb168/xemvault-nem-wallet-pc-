@@ -1,0 +1,144 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus_jakarta_sans.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-nem-teal: var(--nem-teal);
+  --color-nem-teal-dark: var(--nem-teal-container);
+  --color-nem-teal-soft: var(--nem-teal-on-container);
+  --color-nem-gold: var(--nem-gold);
+  --color-nem-gold-dark: var(--nem-gold-container);
+  --color-nem-cyan: var(--nem-cyan);
+  --color-nem-cyan-dark: var(--nem-cyan-container);
+
+  --color-vault-bg: var(--vault-bg);
+  --color-vault-surface: var(--vault-surface);
+  --color-vault-card: var(--vault-card);
+  --color-vault-elevated: var(--vault-elevated);
+  --color-vault-border: var(--vault-border);
+  --color-vault-muted: var(--vault-muted);
+  --color-vault-text: var(--vault-text);
+  --color-vault-text-secondary: var(--vault-text-secondary);
+  --color-vault-text-tertiary: var(--vault-text-tertiary);
+  --color-vault-error: var(--vault-error);
+  --color-vault-error-bg: var(--vault-error-container);
+}
+
+:root {
+  /* Light Mode Palette (Clean Fintech Pearl) matching Color.kt */
+  --vault-bg: #F3F6FB;
+  --vault-surface: #FFFFFF;
+  --vault-card: #FFFFFF;
+  --vault-elevated: #EAF0F8;
+  --vault-border: #D0DCEB;
+  --vault-muted: #B8C7DB;
+  --vault-text: #0E1726;
+  --vault-text-secondary: #47576E;
+  --vault-text-tertiary: #64758E;
+
+  --nem-teal: #007D6B;
+  --nem-teal-container: #D5F5EE;
+  --nem-teal-on-container: #003B32;
+  --nem-gold: #9E6900;
+  --nem-gold-container: #FFF0CE;
+  --nem-cyan: #1261B3;
+  --nem-cyan-container: #DCEEFF;
+
+  --vault-error: #C62828;
+  --vault-error-container: #FFE5E5;
+}
+
+.dark {
+  /* Core Obsidian Palette (Dark Mode) matching Color.kt */
+  --vault-bg: #0B0F17;
+  --vault-surface: #101622;
+  --vault-card: #151D2B;
+  --vault-elevated: #1C2638;
+  --vault-border: #263348;
+  --vault-muted: #33435C;
+  --vault-text: #F2F6FC;
+  --vault-text-secondary: #96A5BC;
+  --vault-text-tertiary: #64758E;
+
+  --nem-teal: #26E1C0;
+  --nem-teal-container: #0A3A32;
+  --nem-teal-on-container: #6EF2D9;
+  --nem-gold: #F5B73B;
+  --nem-gold-container: #3B2B09;
+  --nem-cyan: #4FA8FF;
+  --nem-cyan-container: #0D2847;
+
+  --vault-error: #FF6B6B;
+  --vault-error-container: #3B1418;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--vault-bg);
+  color: var(--vault-text);
+}
+
+html.layout-full {
+  font-size: 16px;
+}
+
+html.layout-medium {
+  font-size: 14.5px;
+}
+
+html.layout-compact {
+  font-size: 13px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.screen-shield-blur {
+  filter: blur(18px);
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Subtle custom scrollbars matching Obsidian/Pearl */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--vault-border);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--vault-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

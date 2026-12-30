@@ -1,0 +1,440 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Wallet,
+  Server,
+  CandlestickChart,
+  ArrowLeftRight,
+  ArrowRight,
+  Compass,
+  ShieldCheck,
+  Settings,
+  Lock,
+  Coffee,
+  Gamepad2,
+  AlertTriangle,
+  Bitcoin,
+  Dices,
+  Coins,
+} from 'lucide-react';
+import { useVault } from './core/store/vaultStore.tsx';
+import { APP_VERSION } from './core/types.ts';
+import { getLocalizedStrings } from './core/i18n/localizedStrings.ts';
+import { WalletScreen } from './screens/WalletScreen.tsx';
+import { NodesScreen } from './screens/NodesScreen.tsx';
+import { TradingScreen } from './screens/TradingScreen.tsx';
+import { TransferScreen } from './screens/TransferScreen.tsx';
+import { NemHubScreen } from './screens/NemHubScreen.tsx';
+import { WalletsScreen } from './screens/WalletsScreen.tsx';
+import { SecurityAuditScreen } from './screens/SecurityAuditScreen.tsx';
+import { PayoutScreen } from './screens/PayoutScreen.tsx';
+import { SettingsScreen } from './screens/SettingsScreen.tsx';
+import { GameScreen } from './screens/GameScreen.tsx';
+import { ComingSoonScreen, type ComingSoonFeatureId } from './screens/ComingSoonScreen.tsx';
+import { WalletLockGate } from './components/WalletLockGate.tsx';
+import { DonateModal } from './components/DonateModal.tsx';
+import { ToastBar } from './components/Common.tsx';
+
+type MainTab = 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem';
+type SubScreen = null | 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | ComingSoonFeatureId;
+
+export const App: React.FC = () => {
+  const {
+    preferences,
+    activeNode,
+    auditReport,
+    toastMessage,
+    isHydrated,
+    storageIntegrityWarning,
+    emitToast,
+    dismissToast,
+  } = useVault();
+  const s = getLocalizedStrings(preferences.languageCode);
+
+  const [tab, setTab] = useState<MainTab>('wallet');
+  const [transferSub, setTransferSub] = useState<number>(0);
+  const [subScreen, setSubScreen] = useState<SubScreen>(null);
+  const [donateOpen, setDonateOpen] = useState(false);
+  const [isLocked, setIsLocked] = useState<boolean>(false);
+  const lockInitRef = useRef(false);
+  const [isBlurred, setIsBlurred] = useState(false);
+  const [routeBadgeKey, setRouteBadgeKey] = useState(0);
+  const [showRouteBadge, setShowRouteBadge] = useState(false);
+
+  // Initialize lock strictly after encrypted local storage finishes hydrating
+  useEffect(() => {
+    if (!isHydrated || lockInitRef.current) return;
+    lockInitRef.current = true;
+    if (preferences.walletLockEnabled) {
+      setIsLocked(true);
+    }
+  }, [isHydrated, preferences.walletLockEnabled]);
+
+  // Show reassuring live security badge briefly every time the user switches menu/screen
+  useEffect(() => {
+    setRouteBadgeKey((k) => k + 1);
+    setShowRouteBadge(true);
+    const t = window.setTimeout(() => setShowRouteBadge(false), 2400);
+    return () => window.clearTimeout(t);
+  }, [tab, subScreen]);
+
+  const isSafe = !auditReport || auditReport.failCount === 0;
+  const securityLabel = auditReport
+    ? isSafe
+      ? `Aman · Skor ${auditReport.score}/100`
+      : `Perlu Cek · Skor ${auditReport.score}/100`
+    : 'Memeriksa keamanan…';
+
+  // Apply whole-wallet display scale class (Full / Sedang / Kecil) to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.remove('layout-full', 'layout-medium', 'layout-compact');
+    if (preferences.layoutWidth === 'MEDIUM') {
+      root.classList.add('layout-medium');
+    } else if (preferences.layoutWidth === 'COMPACT') {
+      root.classList.add('layout-compact');
+    } else {
+      root.classList.add('layout-full');
+    }
+  }, [preferences.layoutWidth]);
+
+  // Keep lock state consistent when lock is disabled in Settings
+  useEffect(() => {
+    if (!preferences.walletLockEnabled && isLocked) {
+      setIsLocked(false);
+    }
+  }, [preferences.walletLockEnabled, isLocked]);
+
+  // Screen shield blur & optional auto-lock on tab hide/blur
+  useEffect(() => {
+    const onBlur = () => {
+      if (preferences.screenShieldEnabled) setIsBlurred(true);
+    };
+    const onFocus = () => setIsBlurred(false);
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (preferences.screenShieldEnabled) setIsBlurred(true);
+        if (preferences.walletLockEnabled && preferences.autoLockOnBackground) {
+          setIsLocked(true);
+        }
+      } else {
+        setIsBlurred(false);
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [preferences.screenShieldEnabled, preferences.walletLockEnabled, preferences.autoLockOnBackground]);
+
+  const navigateTab = (next: MainTab, nextTransferSub?: number) => {
+    setSubScreen(null);
+    setTab(next);
+    if (next === 'transfer' && typeof nextTransferSub === 'number') {
+      setTransferSub(nextTransferSub);
+    }
+  };
+
+  if (!isHydrated) {
+    return (
+      <div className="min-h-screen bg-vault-bg text-vault-text flex flex-col items-center justify-center p-6 space-y-3">
+        <div className="w-14 h-14 rounded-2xl bg-nem-teal-dark border border-nem-teal/40 flex items-center justify-center">
+          <ShieldCheck className="w-7 h-7 text-nem-teal animate-pulse" />
+        </div>
+        <p className="text-sm font-bold text-vault-text">Membuka Brankas Terenkripsi…</p>
+        <p className="text-xs text-vault-text-secondary text-center max-w-xs">
+          Memverifikasi integritas penyimpanan lokal AES-256-GCM
+        </p>
+      </div>
+    );
+  }
+
+  if (isLocked && preferences.walletLockEnabled) {
+    return (
+      <>
+        <WalletLockGate prefs={preferences} onUnlocked={() => setIsLocked(false)} />
+        <ToastBar message={toastMessage} onClose={dismissToast} />
+      </>
+    );
+  }
+
+  const navItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'wallet', label: s.navHome || 'Beranda', icon: Wallet },
+    { id: 'nodes', label: s.navNodes || 'Node', icon: Server },
+    { id: 'trading', label: s.navTrading || 'Trading', icon: CandlestickChart },
+    { id: 'transfer', label: s.navSend || 'Kirim', icon: ArrowLeftRight },
+    { id: 'ecosystem', label: s.navFeatures || 'Fitur', icon: Compass },
+  ];
+
+  const renderContent = () => {
+    if (subScreen === 'wallets') {
+      return (
+        <div className="w-full px-2.5 sm:px-4 py-3">
+          <WalletsScreen onBack={() => setSubScreen(null)} />
+        </div>
+      );
+    }
+    if (subScreen === 'audit') {
+      return (
+        <div className="w-full px-2.5 sm:px-4 py-3">
+          <SecurityAuditScreen onBack={() => setSubScreen(null)} />
+        </div>
+      );
+    }
+    if (subScreen === 'payout') {
+      return (
+        <div className="w-full px-2.5 sm:px-4 py-3">
+          <PayoutScreen onBack={() => setSubScreen(null)} />
+        </div>
+      );
+    }
+    if (subScreen === 'game') {
+      return <GameScreen onBack={() => setSubScreen(null)} onOpenDonate={() => setDonateOpen(true)} />;
+    }
+    if (
+      subScreen === 'btc-wallet' ||
+      subScreen === 'casino' ||
+      subScreen === 'xym-wallet' ||
+      subScreen === 'swap-xym-xem'
+    ) {
+      return (
+        <ComingSoonScreen
+          feature={subScreen}
+          onBack={() => setSubScreen(null)}
+          onOpenDonate={() => setDonateOpen(true)}
+        />
+      );
+    }
+    if (subScreen === 'settings') {
+      return (
+        <div className="w-full px-2.5 sm:px-4 py-3">
+          <SettingsScreen onBack={() => setSubScreen(null)} />
+        </div>
+      );
+    }
+
+    switch (tab) {
+      case 'nodes':
+        return <NodesScreen />;
+      case 'trading':
+        return <TradingScreen />;
+      case 'transfer':
+        return <TransferScreen initialTab={transferSub} />;
+      case 'ecosystem':
+        return <NemHubScreen onOpenPayout={() => setSubScreen('payout')} />;
+      default:
+        return (
+          <WalletScreen
+            onNavigateTab={navigateTab}
+            onOpenSubScreen={(sub) => setSubScreen(sub)}
+            onOpenDonate={() => setDonateOpen(true)}
+            onLockNow={() => {
+              if (preferences.walletLockEnabled) setIsLocked(true);
+            }}
+          />
+        );
+    }
+  };
+
+  const isCompactLayout = preferences.layoutWidth === 'COMPACT';
+  const isMediumLayout = preferences.layoutWidth === 'MEDIUM';
+  const shellWidthClass = isCompactLayout
+    ? 'max-w-[430px] mx-auto border-x border-vault-border shadow-2xl'
+    : isMediumLayout
+      ? 'max-w-5xl mx-auto border-x border-vault-border shadow-2xl'
+      : 'w-full';
+
+  return (
+    <div className={`min-h-screen bg-vault-bg text-vault-text ${isBlurred ? 'screen-shield-blur' : ''}`}>
+      <div className={`min-h-screen flex bg-vault-bg ${shellWidthClass}`}>
+      {/* Desktop Left Navigation Rail */}
+      <aside
+        className={`${
+          isCompactLayout ? 'hidden' : 'hidden md:flex'
+        } flex-col ${isMediumLayout ? 'w-52' : 'w-60'} shrink-0 bg-vault-surface border-r border-vault-border p-3.5 sticky top-0 h-screen overflow-y-auto`}
+      >
+        <div className="flex items-center gap-3 px-2 py-2 mb-6">
+          <div className="w-10 h-10 rounded-xl bg-nem-teal-dark border border-nem-teal/30 flex items-center justify-center shrink-0">
+            <img src="/assets/img_xem_balance_logo.png" alt="XemVault" className="w-6 h-6 object-contain" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-base font-extrabold tracking-tight text-vault-text leading-tight">XemVault</p>
+            <p className="text-[11px] text-nem-teal font-mono">
+              {preferences.selectedNetwork} • v{APP_VERSION}
+            </p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = !subScreen && tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTab(item.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                    : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+
+          <div className="pt-4 mt-4 border-t border-vault-border space-y-1">
+            {(
+              [
+                { id: 'btc-wallet', label: 'Wallet BTC', icon: Bitcoin },
+                { id: 'xym-wallet', label: 'Wallet XYM', icon: Coins },
+                { id: 'swap-xym-xem', label: 'Swap XYM → XEM', icon: ArrowRight },
+                { id: 'casino', label: 'Kasino XEM', icon: Dices },
+                { id: 'game', label: 'Game', icon: Gamepad2 },
+              ] as Array<{ id: SubScreen; label: string; icon: React.ComponentType<{ className?: string }> }>
+            ).map((soon) => {
+              const Icon = soon.icon;
+              return (
+                <button
+                  key={soon.id}
+                  type="button"
+                  onClick={() => setSubScreen(soon.id)}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                    subScreen === soon.id
+                      ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                      : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{soon.label}</span>
+                  <span className="ml-auto text-[9px] font-bold uppercase text-nem-gold shrink-0">Segera</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setSubScreen('audit')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                subScreen === 'audit'
+                  ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                  : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span className="truncate">Uji & Audit Dompet</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubScreen('settings')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                subScreen === 'settings'
+                  ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                  : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+              }`}
+            >
+              <Settings className="w-4 h-4 shrink-0" />
+              <span className="truncate">Pengaturan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDonateOpen(true)}
+              className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-nem-gold hover:bg-vault-elevated cursor-pointer"
+            >
+              <Coffee className="w-4 h-4 shrink-0" />
+              <span className="truncate">Traktir Kopi</span>
+            </button>
+            {preferences.walletLockEnabled && (
+              <button
+                type="button"
+                onClick={() => setIsLocked(true)}
+                className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-vault-text-secondary hover:text-nem-gold hover:bg-vault-elevated cursor-pointer"
+              >
+                <Lock className="w-4 h-4 shrink-0" />
+                <span className="truncate">Kunci Vault</span>
+              </button>
+            )}
+          </div>
+        </nav>
+
+        <div className="pt-3 border-t border-vault-border px-2 text-[11px] text-vault-text-tertiary space-y-0.5">
+          <p className="truncate font-medium text-vault-text-secondary">
+            {activeNode?.name || 'Memindai node…'}
+          </p>
+          <p className="font-mono tabular-nums">
+            {activeNode?.online ? `${activeNode.latencyMs}ms • #${activeNode.blockHeight}` : 'Offline / Menunggu'}
+          </p>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <main className={`flex-1 min-w-0 ${isCompactLayout ? 'pb-20' : 'pb-20 md:pb-8'}`}>
+        <div className="w-full">
+          {/* Live Security Verified bar shown on every menu switch */}
+          <div
+            key={routeBadgeKey}
+            className={`sticky top-0 z-30 flex items-center justify-center px-3 pt-2 pointer-events-none transition-opacity duration-300 ${
+              showRouteBadge ? 'opacity-100' : 'opacity-80'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setSubScreen('audit')}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md shadow-sm cursor-pointer transition-colors ${
+                isSafe
+                  ? 'bg-nem-teal-dark/90 border-nem-teal/40 text-nem-teal'
+                  : 'bg-nem-gold-dark/90 border-nem-gold/40 text-nem-gold'
+              }`}
+            >
+              {isSafe ? <ShieldCheck className="w-3.5 h-3.5 shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+              <span>{securityLabel}</span>
+            </button>
+          </div>
+          {storageIntegrityWarning && (
+            <div className="mx-3 mt-2 p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/40 text-xs text-vault-error flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{storageIntegrityWarning}</span>
+            </div>
+          )}
+          {renderContent()}
+        </div>
+      </main>
+      </div>
+
+      {/* Mobile / Compact Bottom Navigation */}
+      <nav
+        className={`${
+          isCompactLayout ? 'flex max-w-[430px] border-x border-vault-border' : 'md:hidden flex'
+        } fixed bottom-0 left-1/2 -translate-x-1/2 w-full z-40 bg-vault-surface/95 backdrop-blur border-t border-vault-border px-2 py-1.5 items-center justify-around`}
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = !subScreen && tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateTab(item.id)}
+              className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition-colors cursor-pointer ${
+                active ? 'text-nem-teal' : 'text-vault-text-tertiary'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <DonateModal open={donateOpen} onClose={() => setDonateOpen(false)} onCopied={emitToast} />
+      <ToastBar message={toastMessage} onClose={dismissToast} />
+    </div>
+  );
+};
+
+export default App;

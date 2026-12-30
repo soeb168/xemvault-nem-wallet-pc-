@@ -1,0 +1,1139 @@
+import { sha512 } from '@noble/hashes/sha2.js';
+import type { ExchangeBalance, ExchangeId, ExchangeOrder, ExchangeOrderBook, ExchangeTicker } from '../types.ts';
+import { NemCryptoEngine } from '../security/nemCryptoEngine.ts';
+
+export interface ExchangeCredentials {
+  apiKey: string;
+  apiSecret: string;
+}
+
+export interface ExchangeTradeLimits {
+  symbol: string;
+  priceScale: number;
+  quantityScale: number;
+  minAmount: number;
+  minQuantity: number;
+  amountScale: number;
+}
+
+export interface ExchangeMeta {
+  id: ExchangeId;
+  label: string;
+  subtitle: string;
+  defaultPair: string;
+  quickPairs: string[];
+  supportsMarketWithoutPrice: boolean;
+  marketBuyUsesQuote: boolean;
+  apiHint: string;
+}
+
+export const EXCHANGE_ORDER: ExchangeId[] = [
+  'POLONIEX',
+  'GATE_IO',
+  'COINCHECK',
+  'YOBIT',
+  'BITBNS',
+  'ZAIF',
+];
+
+export const EXCHANGE_META: Record<ExchangeId, ExchangeMeta> = {
+  POLONIEX: {
+    id: 'POLONIEX',
+    label: 'Poloniex',
+    subtitle: 'Poloniex v3',
+    defaultPair: 'XEM_USDT',
+    quickPairs: ['XEM_USDT', 'BTC_USDT', 'ETH_USDT', 'XEM_BTC'],
+    supportsMarketWithoutPrice: true,
+    marketBuyUsesQuote: true,
+    apiHint: 'Aktifkan Read & Spot Trade saja. Jangan aktifkan izin Withdraw.',
+  },
+  GATE_IO: {
+    id: 'GATE_IO',
+    label: 'Gate.io',
+    subtitle: 'Gate.io v4',
+    defaultPair: 'XEM_USDT',
+    quickPairs: ['XEM_USDT', 'BTC_USDT', 'ETH_USDT', 'XEM_BTC'],
+    supportsMarketWithoutPrice: true,
+    marketBuyUsesQuote: false,
+    apiHint: 'Aktifkan Read & Spot Trade saja. Jangan aktifkan izin Withdraw.',
+  },
+  COINCHECK: {
+    id: 'COINCHECK',
+    label: 'Coincheck',
+    subtitle: 'Coincheck REST',
+    defaultPair: 'BTC_JPY',
+    quickPairs: ['BTC_JPY', 'XEM_JPY', 'ETH_JPY'],
+    supportsMarketWithoutPrice: true,
+    marketBuyUsesQuote: true,
+    apiHint: 'Gunakan Access Key & Secret Key dengan izin Balance & Order saja.',
+  },
+  YOBIT: {
+    id: 'YOBIT',
+    label: 'YoBit',
+    subtitle: 'YoBit v3 / TAPI',
+    defaultPair: 'XEM_BTC',
+    quickPairs: ['XEM_BTC', 'XEM_USD', 'BTC_USD'],
+    supportsMarketWithoutPrice: false,
+    marketBuyUsesQuote: false,
+    apiHint: 'Aktifkan izin info & trade pada API Key YoBit. Nonaktifkan withdraw.',
+  },
+  BITBNS: {
+    id: 'BITBNS',
+    label: 'Bitbns',
+    subtitle: 'Bitbns v1',
+    defaultPair: 'XEM_INR',
+    quickPairs: ['XEM_INR', 'BTC_INR', 'ETH_INR', 'USDT_INR'],
+    supportsMarketWithoutPrice: false,
+    marketBuyUsesQuote: false,
+    apiHint: 'Gunakan API Key & Secret Bitbns dengan izin Trade saja (tanpa Withdraw).',
+  },
+  ZAIF: {
+    id: 'ZAIF',
+    label: 'Zaif',
+    subtitle: 'Zaif v1 / TAPI',
+    defaultPair: 'XEM_JPY',
+    quickPairs: ['XEM_JPY', 'BTC_JPY', 'ETH_JPY'],
+    supportsMarketWithoutPrice: false,
+    marketBuyUsesQuote: false,
+    apiHint: 'Aktifkan izin info & trade pada API Key Zaif. Nonaktifkan withdraw.',
+  },
+};
+
+/**
+ * Normalizes user decimal input (replaces comma decimal separator with dot,
+ * strips whitespace, prevents scientific notation / trailing dot) and optionally
+ * truncates to the exchange's allowed decimal scale.
+ */
+export function normalizeOrderDecimal(raw: string, maxDecimals?: number): string {
+  const cleaned = raw.trim().replace(/,/g, '.').replace(/\s+/g, '');
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return '';
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  let [intPart, fracPart = ''] = cleaned.split('.');
+  intPart = intPart.replace(/^0+(?=\d)/, '') || '0';
+  if (typeof maxDecimals === 'number' && maxDecimals >= 0) {
+    fracPart = fracPart.slice(0, maxDecimals);
+  }
+  fracPart = fracPart.replace(/0+$/, '');
+  return fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+}
+
+export function buildExchangeOrderPayload(params: {
+  exchange: ExchangeId;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  type: 'LIMIT' | 'MARKET';
+  price: string | null;
+  quantityOrAmount: string;
+  limits?: ExchangeTradeLimits | null;
+}): { payload: Record<string, string>; unitLabel: string } {
+  const { exchange, symbol, side, type, price, quantityOrAmount, limits } = params;
+  const [base, quote] = symbol.split('_');
+  const isQuoteMarketBuy = EXCHANGE_META[exchange].marketBuyUsesQuote && type === 'MARKET' && side === 'BUY';
+
+  const qtyScale = isQuoteMarketBuy ? limits?.amountScale ?? 2 : limits?.quantityScale ?? 6;
+  const priceScale = limits?.priceScale ?? 6;
+
+  const cleanQty = normalizeOrderDecimal(quantityOrAmount, qtyScale);
+  if (!cleanQty) {
+    throw new Error(
+      isQuoteMarketBuy
+        ? `Nominal beli (${quote}) tidak valid. Gunakan angka positif (misal: 5 atau 10.5).`
+        : `Jumlah (${base}) tidak valid. Gunakan angka positif (misal: 100 atau 50.5).`,
+    );
+  }
+
+  const numQty = Number(cleanQty);
+
+  if (exchange === 'POLONIEX') {
+    if (isQuoteMarketBuy) {
+      const minAmt = limits?.minAmount && limits.minAmount > 0 ? limits.minAmount : 1;
+      if (numQty < minAmt) {
+        throw new Error(
+          `Minimum Market Buy Poloniex untuk ${symbol} adalah ${minAmt} ${quote}. (Anda memasukkan ${cleanQty} ${quote}).`,
+        );
+      }
+      return {
+        payload: { symbol, side, type, amount: cleanQty },
+        unitLabel: quote,
+      };
+    }
+
+    const minQty = limits?.minQuantity && limits.minQuantity > 0 ? limits.minQuantity : 0;
+    if (minQty > 0 && numQty < minQty) {
+      throw new Error(`Jumlah minimum ${symbol} di Poloniex adalah ${minQty} ${base}.`);
+    }
+
+    if (type === 'LIMIT') {
+      const cleanPrice = normalizeOrderDecimal(price || '', priceScale);
+      if (!cleanPrice) {
+        throw new Error(`Harga limit (${quote}) tidak valid. Gunakan angka positif dengan titik desimal.`);
+      }
+      const notional = Number(cleanPrice) * numQty;
+      const minAmt = limits?.minAmount && limits.minAmount > 0 ? limits.minAmount : 1;
+      if (notional < minAmt) {
+        throw new Error(
+          `Total nilai order (${notional.toFixed(4)} ${quote}) di bawah minimum Poloniex (${minAmt} ${quote}).`,
+        );
+      }
+      return {
+        payload: { symbol, side, type, price: cleanPrice, quantity: cleanQty },
+        unitLabel: base,
+      };
+    }
+
+    return {
+      payload: { symbol, side, type, quantity: cleanQty },
+      unitLabel: base,
+    };
+  }
+
+  if (exchange === 'GATE_IO') {
+    if (type === 'LIMIT') {
+      const cleanPrice = normalizeOrderDecimal(price || '', priceScale);
+      if (!cleanPrice) {
+        throw new Error(`Harga limit (${quote}) tidak valid.`);
+      }
+      const minAmt = limits?.minAmount && limits.minAmount > 0 ? limits.minAmount : 0;
+      if (minAmt > 0 && Number(cleanPrice) * numQty < minAmt) {
+        throw new Error(`Total nilai order di bawah minimum Gate.io (${minAmt} ${quote}).`);
+      }
+      return {
+        payload: {
+          currency_pair: symbol,
+          side: side.toLowerCase(),
+          type: 'limit',
+          amount: cleanQty,
+          price: cleanPrice,
+          time_in_force: 'gtc',
+        },
+        unitLabel: base,
+      };
+    }
+    return {
+      payload: {
+        currency_pair: symbol,
+        side: side.toLowerCase(),
+        type: 'market',
+        amount: cleanQty,
+        time_in_force: 'ioc',
+      },
+      unitLabel: base,
+    };
+  }
+
+  if (exchange === 'COINCHECK') {
+    const pairLower = symbol.toLowerCase();
+    if (type === 'MARKET') {
+      if (side === 'BUY') {
+        return {
+          payload: {
+            pair: pairLower,
+            order_type: 'market_buy',
+            market_buy_amount: cleanQty,
+          },
+          unitLabel: quote,
+        };
+      }
+      return {
+        payload: {
+          pair: pairLower,
+          order_type: 'market_sell',
+          amount: cleanQty,
+        },
+        unitLabel: base,
+      };
+    }
+    const cleanPrice = normalizeOrderDecimal(price || '', priceScale);
+    if (!cleanPrice) {
+      throw new Error(`Harga limit (${quote}) Coincheck tidak valid.`);
+    }
+    return {
+      payload: {
+        pair: pairLower,
+        order_type: side === 'BUY' ? 'buy' : 'sell',
+        rate: cleanPrice,
+        amount: cleanQty,
+      },
+      unitLabel: base,
+    };
+  }
+
+  if (exchange === 'YOBIT') {
+    const cleanPrice = normalizeOrderDecimal(price || '', priceScale);
+    if (!cleanPrice) {
+      throw new Error(`YoBit mewajibkan harga limit (${quote}) yang valid untuk semua order.`);
+    }
+    return {
+      payload: {
+        pair: symbol.toLowerCase(),
+        type: side === 'BUY' ? 'buy' : 'sell',
+        rate: cleanPrice,
+        amount: cleanQty,
+      },
+      unitLabel: base,
+    };
+  }
+
+  if (exchange === 'BITBNS') {
+    const cleanPrice = normalizeOrderDecimal(price || '', priceScale);
+    if (!cleanPrice) {
+      throw new Error(`Bitbns v1 mewajibkan harga limit (${quote}) yang valid untuk semua order.`);
+    }
+    return {
+      payload: {
+        quantity: cleanQty,
+        rate: cleanPrice,
+      },
+      unitLabel: base,
+    };
+  }
+
+  // ZAIF
+  const cleanPrice = normalizeOrderDecimal(price || '', priceScale);
+  if (!cleanPrice) {
+    throw new Error(`Zaif mewajibkan harga limit (${quote}) yang valid untuk semua order.`);
+  }
+  return {
+    payload: {
+      currency_pair: symbol.toLowerCase(),
+      action: side === 'BUY' ? 'bid' : 'ask',
+      price: cleanPrice,
+      amount: cleanQty,
+    },
+    unitLabel: base,
+  };
+}
+
+const BASE_URLS: Record<ExchangeId, string> = {
+  POLONIEX: 'https://api.poloniex.com',
+  GATE_IO: 'https://api.gateio.ws',
+  COINCHECK: 'https://coincheck.com',
+  YOBIT: 'https://yobit.net',
+  BITBNS: 'https://api.bitbns.com',
+  ZAIF: 'https://api.zaif.jp',
+};
+
+let lastTapiNonce = 0;
+
+function nextTapiNonce(): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  lastTapiNonce = Math.max(nowSec, lastTapiNonce + 1);
+  // Keep strictly below signed 32-bit max for YoBit compatibility
+  if (lastTapiNonce >= 2_147_483_645) {
+    lastTapiNonce = nowSec;
+  }
+  return String(lastTapiNonce);
+}
+
+function toB64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function toBase64Utf8(str: string): string {
+  return toB64(new TextEncoder().encode(str));
+}
+
+async function hmacSign(algorithm: 'SHA-256' | 'SHA-512', secret: string, payload: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret) as unknown as BufferSource,
+    { name: 'HMAC', hash: algorithm },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload) as unknown as BufferSource);
+  return new Uint8Array(sig);
+}
+
+async function hmacSignHex(algorithm: 'SHA-256' | 'SHA-512', secret: string, payload: string): Promise<string> {
+  return NemCryptoEngine.bytesToHex(await hmacSign(algorithm, secret, payload));
+}
+
+async function signPoloniexV3(
+  method: string,
+  path: string,
+  queryParams: Record<string, string>,
+  bodyJson: string | null,
+  timestampMs: string,
+  secret: string,
+): Promise<string> {
+  const all: Record<string, string> = { ...queryParams };
+  if (bodyJson) all.requestBody = bodyJson;
+  all.signTimestamp = timestampMs;
+  const paramString = Object.keys(all)
+    .sort()
+    .map((k) => `${k}=${all[k]}`)
+    .join('&');
+  const payload = `${method.toUpperCase()}\n${path}\n${paramString}`;
+  const sig = await hmacSign('SHA-256', secret, payload);
+  return toB64(sig);
+}
+
+async function signGateIoV4(
+  method: string,
+  path: string,
+  queryString: string,
+  bodyJson: string,
+  timestampSec: string,
+  secret: string,
+): Promise<string> {
+  const bodyHash = NemCryptoEngine.bytesToHex(sha512(new TextEncoder().encode(bodyJson)));
+  const payload = `${method.toUpperCase()}\n${path}\n${queryString}\n${bodyHash}\n${timestampSec}`;
+  return hmacSignHex('SHA-512', secret, payload);
+}
+
+let lastCoincheckNonce = 0;
+
+function nextCoincheckNonce(): string {
+  const nowMs = Date.now();
+  lastCoincheckNonce = Math.max(nowMs, lastCoincheckNonce + 1);
+  return String(lastCoincheckNonce);
+}
+
+async function coincheckSignedHeaders(
+  fullUrl: string,
+  body: string,
+  creds: ExchangeCredentials,
+): Promise<Record<string, string>> {
+  const nonce = nextCoincheckNonce();
+  const signature = await hmacSignHex('SHA-256', creds.apiSecret, `${nonce}${fullUrl}${body}`);
+  return {
+    'ACCESS-KEY': creds.apiKey,
+    'ACCESS-NONCE': nonce,
+    'ACCESS-SIGNATURE': signature,
+    ...(body ? { 'Content-Type': 'application/json' } : {}),
+  };
+}
+
+async function tapiPost(
+  exchange: 'YOBIT' | 'ZAIF',
+  creds: ExchangeCredentials,
+  params: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const form = new URLSearchParams();
+  form.set('nonce', nextTapiNonce());
+  for (const [k, v] of Object.entries(params)) {
+    form.set(k, v);
+  }
+  const body = form.toString();
+  const sign = await hmacSignHex('SHA-512', creds.apiSecret, body);
+  const url = `${BASE_URLS[exchange]}/tapi`;
+  const data = (await proxyFetch(
+    url,
+    'POST',
+    {
+      Key: creds.apiKey,
+      Sign: sign,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  )) as Record<string, unknown>;
+  return data || {};
+}
+
+async function bitbnsSignedPost(
+  path: string,
+  creds: ExchangeCredentials,
+  innerBody: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  const bodyJson = JSON.stringify(innerBody);
+  const payloadObj = {
+    timeStamp_nonce: String(Date.now()),
+    body: bodyJson,
+  };
+  const payloadB64 = toBase64Utf8(JSON.stringify(payloadObj));
+  const signature = await hmacSignHex('SHA-512', creds.apiSecret, payloadB64);
+  const data = (await proxyFetch(
+    `${BASE_URLS.BITBNS}${path}`,
+    'POST',
+    {
+      'X-BITBNS-APIKEY': creds.apiKey,
+      'X-BITBNS-PAYLOAD': payloadB64,
+      'X-BITBNS-SIGNATURE': signature,
+      'Content-Type': 'application/json',
+    },
+    bodyJson,
+  )) as Record<string, unknown>;
+  return data || {};
+}
+
+function normalizePair(raw: string): string {
+  const clean = raw.trim().toUpperCase().replace(/[/-]/g, '_');
+  if (!/^[A-Z0-9]{2,10}_[A-Z0-9]{2,10}$/.test(clean)) {
+    throw new Error('Format pair harus seperti XEM_USDT');
+  }
+  return clean;
+}
+
+async function proxyFetch(url: string, method = 'GET', headers: Record<string, string> = {}, body?: string) {
+  const resp = await fetch('/api/exchange/proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, method, headers, body }),
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Exchange HTTP ${resp.status}: ${text.slice(0, 180)}`);
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+export const ExchangeTradingClient = {
+  isIpWhitelistError(raw?: string | null): boolean {
+    if (!raw) return false;
+    const lower = raw.toLowerCase();
+    return (
+      lower.includes('illegal') ||
+      lower.includes('whitelist') ||
+      lower.includes('400006') ||
+      lower.includes('ip not') ||
+      lower.includes('invalid ip') ||
+      lower.includes('ip address')
+    );
+  },
+
+  async fetchPublicIp(): Promise<{ ipv4: string | null; ipv6: string | null }> {
+    const resp = await fetch('/api/public-ip');
+    const data = (await resp.json()) as { ipv4?: string | null; ipv6?: string | null; error?: string };
+    if (!resp.ok) throw new Error(data.error || 'Gagal memuat IP publik');
+    return { ipv4: data.ipv4 ?? null, ipv6: data.ipv6 ?? null };
+  },
+
+  async fetchTicker(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeTicker> {
+    const symbol = normalizePair(rawSymbol);
+    const pairLower = symbol.toLowerCase();
+    const [base] = symbol.split('_');
+
+    if (exchange === 'POLONIEX') {
+      const obj = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}/ticker24h`)) as Record<string, string>;
+      const close = obj.close || '0';
+      const open = Number(obj.open || 0);
+      const closeNum = Number(close || 0);
+      const chg = open > 0 ? (((closeNum - open) / open) * 100).toFixed(2) : '0.00';
+      return {
+        exchange,
+        symbol,
+        lastPrice: close,
+        high24h: obj.high || '0',
+        low24h: obj.low || '0',
+        changePercent24h: chg,
+        quoteVolume24h: obj.amount || '0',
+      };
+    }
+
+    if (exchange === 'GATE_IO') {
+      const list = (await proxyFetch(
+        `${BASE_URLS.GATE_IO}/api/v4/spot/tickers?currency_pair=${symbol}`,
+      )) as Array<Record<string, string>>;
+      const obj = list?.[0];
+      if (!obj) throw new Error(`Pasangan ${symbol} tidak ditemukan di Gate.io`);
+      return {
+        exchange,
+        symbol,
+        lastPrice: obj.last || '0',
+        high24h: obj.high_24h || '0',
+        low24h: obj.low_24h || '0',
+        changePercent24h: obj.change_percentage || '0.00',
+        quoteVolume24h: obj.quote_volume || '0',
+      };
+    }
+
+    if (exchange === 'COINCHECK') {
+      const obj = (await proxyFetch(`${BASE_URLS.COINCHECK}/api/ticker?pair=${pairLower}`)) as Record<string, unknown>;
+      if (!obj || obj.last === undefined) {
+        throw new Error(`Pasangan ${symbol} tidak tersedia di ticker Coincheck`);
+      }
+      return {
+        exchange,
+        symbol,
+        lastPrice: String(obj.last ?? '0'),
+        high24h: String(obj.high ?? '0'),
+        low24h: String(obj.low ?? '0'),
+        changePercent24h: '0.00',
+        quoteVolume24h: String(obj.volume ?? '0'),
+      };
+    }
+
+    if (exchange === 'YOBIT') {
+      const root = (await proxyFetch(`${BASE_URLS.YOBIT}/api/3/ticker/${pairLower}`)) as Record<
+        string,
+        Record<string, unknown>
+      >;
+      const obj = root?.[pairLower];
+      if (!obj) throw new Error(`Pasangan ${symbol} tidak ditemukan di YoBit`);
+      const last = Number(obj.last ?? 0);
+      const avg = Number(obj.avg ?? last);
+      const chg = avg > 0 ? (((last - avg) / avg) * 100).toFixed(2) : '0.00';
+      return {
+        exchange,
+        symbol,
+        lastPrice: String(obj.last ?? '0'),
+        high24h: String(obj.high ?? '0'),
+        low24h: String(obj.low ?? '0'),
+        changePercent24h: chg,
+        quoteVolume24h: String(obj.vol ?? '0'),
+      };
+    }
+
+    if (exchange === 'BITBNS') {
+      const root = (await proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/tickers`)) as Record<
+        string,
+        Record<string, unknown>
+      >;
+      const obj = root?.[base];
+      if (!obj) throw new Error(`Aset ${base} tidak ditemukan di Bitbns`);
+      const volObj = obj.volume as { volume?: unknown; max?: unknown; min?: unknown } | undefined;
+      return {
+        exchange,
+        symbol,
+        lastPrice: String(obj.last_traded_price ?? '0'),
+        high24h: String(volObj?.max ?? obj.lowest_sell_ask ?? '0'),
+        low24h: String(volObj?.min ?? obj.highest_buy_bid ?? '0'),
+        changePercent24h: '0.00',
+        quoteVolume24h: String(volObj?.volume ?? '0'),
+      };
+    }
+
+    // ZAIF
+    const obj = (await proxyFetch(`${BASE_URLS.ZAIF}/api/1/ticker/${pairLower}`)) as Record<string, unknown>;
+    if (!obj || obj.last === undefined) throw new Error(`Pasangan ${symbol} tidak ditemukan di Zaif`);
+    const last = Number(obj.last ?? 0);
+    const vwap = Number(obj.vwap ?? last);
+    const chg = vwap > 0 ? (((last - vwap) / vwap) * 100).toFixed(2) : '0.00';
+    return {
+      exchange,
+      symbol,
+      lastPrice: String(obj.last ?? '0'),
+      high24h: String(obj.high ?? '0'),
+      low24h: String(obj.low ?? '0'),
+      changePercent24h: chg,
+      quoteVolume24h: String(obj.volume ?? '0'),
+    };
+  },
+
+  async fetchTradeLimits(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeTradeLimits | null> {
+    const symbol = normalizePair(rawSymbol);
+    try {
+      if (exchange === 'POLONIEX') {
+        const res = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}`)) as Array<{
+          symbol?: string;
+          symbolTradeLimit?: {
+            priceScale?: number;
+            quantityScale?: number;
+            amountScale?: number;
+            minAmount?: string;
+            minQuantity?: string;
+          };
+        }>;
+        const entry = Array.isArray(res) ? res[0] : (res as unknown as typeof res[0]);
+        const lim = entry?.symbolTradeLimit;
+        if (!lim) return null;
+        return {
+          symbol,
+          priceScale: Number.isFinite(lim.priceScale) ? Number(lim.priceScale) : 6,
+          quantityScale: Number.isFinite(lim.quantityScale) ? Number(lim.quantityScale) : 6,
+          amountScale: Number.isFinite(lim.amountScale) ? Number(lim.amountScale) : 2,
+          minAmount: Number(lim.minAmount || 1) || 1,
+          minQuantity: Number(lim.minQuantity || 0) || 0,
+        };
+      }
+
+      if (exchange === 'GATE_IO') {
+        const obj = (await proxyFetch(`${BASE_URLS.GATE_IO}/api/v4/spot/currency_pairs/${symbol}`)) as {
+          amount_precision?: number;
+          precision?: number;
+          min_quote_amount?: string;
+          min_base_amount?: string;
+        };
+        if (!obj) return null;
+        return {
+          symbol,
+          priceScale: Number.isFinite(obj.precision) ? Number(obj.precision) : 6,
+          quantityScale: Number.isFinite(obj.amount_precision) ? Number(obj.amount_precision) : 4,
+          amountScale: Number.isFinite(obj.precision) ? Number(obj.precision) : 4,
+          minAmount: Number(obj.min_quote_amount || 1) || 1,
+          minQuantity: Number(obj.min_base_amount || 0) || 0,
+        };
+      }
+
+      // Sensible defaults for JPY/INR/BTC/USD markets on Coincheck, YoBit, Bitbns, Zaif
+      const [, quote] = symbol.split('_');
+      if (quote === 'JPY') {
+        return { symbol, priceScale: 2, quantityScale: 4, amountScale: 0, minAmount: 500, minQuantity: 0 };
+      }
+      if (quote === 'INR') {
+        return { symbol, priceScale: 2, quantityScale: 4, amountScale: 2, minAmount: 100, minQuantity: 0 };
+      }
+      return { symbol, priceScale: 8, quantityScale: 4, amountScale: 8, minAmount: 0, minQuantity: 0 };
+    } catch {
+      return null;
+    }
+  },
+
+  async fetchOrderBook(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeOrderBook> {
+    const symbol = normalizePair(rawSymbol);
+    const pairLower = symbol.toLowerCase();
+    const [base] = symbol.split('_');
+
+    if (exchange === 'POLONIEX') {
+      const obj = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}/orderBook?limit=10`)) as {
+        asks?: string[];
+        bids?: string[];
+      };
+      const parseFlat = (arr: string[] = []) => {
+        const out = [];
+        for (let i = 0; i + 1 < arr.length; i += 2) {
+          out.push({ price: String(arr[i]), quantity: String(arr[i + 1]) });
+        }
+        return out;
+      };
+      return { asks: parseFlat(obj.asks), bids: parseFlat(obj.bids) };
+    }
+
+    if (exchange === 'GATE_IO') {
+      const obj = (await proxyFetch(
+        `${BASE_URLS.GATE_IO}/api/v4/spot/order_book?currency_pair=${symbol}&limit=10`,
+      )) as {
+        asks?: string[][];
+        bids?: string[][];
+      };
+      return {
+        asks: (obj.asks || []).filter((x) => x.length >= 2).map((x) => ({ price: x[0], quantity: x[1] })),
+        bids: (obj.bids || []).filter((x) => x.length >= 2).map((x) => ({ price: x[0], quantity: x[1] })),
+      };
+    }
+
+    if (exchange === 'COINCHECK') {
+      const obj = (await proxyFetch(`${BASE_URLS.COINCHECK}/api/order_books?pair=${pairLower}`)) as {
+        asks?: Array<[string | number, string | number]>;
+        bids?: Array<[string | number, string | number]>;
+      };
+      return {
+        asks: (obj.asks || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        bids: (obj.bids || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      };
+    }
+
+    if (exchange === 'YOBIT') {
+      const root = (await proxyFetch(`${BASE_URLS.YOBIT}/api/3/depth/${pairLower}?limit=10`)) as Record<
+        string,
+        { asks?: Array<[number | string, number | string]>; bids?: Array<[number | string, number | string]> }
+      >;
+      const obj = root?.[pairLower] || {};
+      return {
+        asks: (obj.asks || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        bids: (obj.bids || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      };
+    }
+
+    if (exchange === 'BITBNS') {
+      const [sells, buys] = await Promise.all([
+        proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/sell/${base}`) as Promise<{
+          data?: Array<{ rate?: number | string; btc?: number | string }>;
+        }>,
+        proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/buy/${base}`) as Promise<{
+          data?: Array<{ rate?: number | string; btc?: number | string }>;
+        }>,
+      ]);
+      return {
+        asks: (sells?.data || []).slice(0, 10).map((x) => ({
+          price: String(x.rate ?? '0'),
+          quantity: String(x.btc ?? '0'),
+        })),
+        bids: (buys?.data || []).slice(0, 10).map((x) => ({
+          price: String(x.rate ?? '0'),
+          quantity: String(x.btc ?? '0'),
+        })),
+      };
+    }
+
+    // ZAIF
+    const obj = (await proxyFetch(`${BASE_URLS.ZAIF}/api/1/depth/${pairLower}`)) as {
+      asks?: Array<[number | string, number | string]>;
+      bids?: Array<[number | string, number | string]>;
+    };
+    return {
+      asks: (obj.asks || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      bids: (obj.bids || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+    };
+  },
+
+  async fetchBalances(exchange: ExchangeId, creds: ExchangeCredentials): Promise<ExchangeBalance[]> {
+    if (exchange === 'POLONIEX') {
+      const path = '/accounts/balances';
+      const ts = String(Date.now());
+      const sig = await signPoloniexV3('GET', path, {}, null, ts, creds.apiSecret);
+      const accounts = (await proxyFetch(`${BASE_URLS.POLONIEX}${path}`, 'GET', {
+        key: creds.apiKey,
+        signTimestamp: ts,
+        signature: sig,
+      })) as Array<{ balances?: Array<{ currency: string; available: string; hold: string }> }>;
+      const out: ExchangeBalance[] = [];
+      for (const acc of accounts || []) {
+        for (const b of acc.balances || []) {
+          if (Number(b.available) > 0 || Number(b.hold) > 0) {
+            out.push({ currency: b.currency, available: b.available, locked: b.hold });
+          }
+        }
+      }
+      return out.sort((a, b) => Number(b.available) - Number(a.available));
+    }
+
+    if (exchange === 'GATE_IO') {
+      const path = '/api/v4/spot/accounts';
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = await signGateIoV4('GET', path, '', '', ts, creds.apiSecret);
+      const list = (await proxyFetch(`${BASE_URLS.GATE_IO}${path}`, 'GET', {
+        KEY: creds.apiKey,
+        Timestamp: ts,
+        SIGN: sig,
+      })) as Array<{ currency: string; available: string; locked: string }>;
+      return (list || [])
+        .filter((b) => Number(b.available) > 0 || Number(b.locked) > 0)
+        .sort((a, b) => Number(b.available) - Number(a.available));
+    }
+
+    if (exchange === 'COINCHECK') {
+      const url = `${BASE_URLS.COINCHECK}/api/accounts/balance`;
+      const headers = await coincheckSignedHeaders(url, '', creds);
+      const obj = (await proxyFetch(url, 'GET', headers)) as Record<string, unknown>;
+      if (obj?.success === false) {
+        throw new Error(String(obj.error || 'Gagal memuat saldo Coincheck'));
+      }
+      const out: ExchangeBalance[] = [];
+      for (const [k, v] of Object.entries(obj || {})) {
+        if (k === 'success' || k.includes('_reserved') || k.includes('_lend') || k.includes('_tsumitate')) continue;
+        const avail = Number(v);
+        const locked = Number(obj?.[`${k}_reserved`] ?? 0);
+        if (Number.isFinite(avail) && (avail > 0 || locked > 0)) {
+          out.push({ currency: k.toUpperCase(), available: String(v), locked: String(locked) });
+        }
+      }
+      return out.sort((a, b) => Number(b.available) - Number(a.available));
+    }
+
+    if (exchange === 'YOBIT' || exchange === 'ZAIF') {
+      const method = exchange === 'YOBIT' ? 'getInfo' : 'get_info';
+      const data = await tapiPost(exchange, creds, { method });
+      if (Number(data.success) !== 1) {
+        throw new Error(String(data.error || `Gagal memuat saldo ${EXCHANGE_META[exchange].label}`));
+      }
+      const ret = (data.return || {}) as { funds?: Record<string, number | string> };
+      const out: ExchangeBalance[] = [];
+      for (const [cur, amt] of Object.entries(ret.funds || {})) {
+        if (Number(amt) > 0) {
+          out.push({ currency: cur.toUpperCase(), available: String(amt), locked: '0' });
+        }
+      }
+      return out.sort((a, b) => Number(b.available) - Number(a.available));
+    }
+
+    // BITBNS
+    const res = await bitbnsSignedPost('/api/trade/v1/currentCoinBalance/EVERYTHING', creds, {});
+    if (res.status === 0) {
+      throw new Error(String(res.error || res.data || 'Gagal memuat saldo Bitbns'));
+    }
+    const map = (res.data || {}) as Record<string, unknown>;
+    const out: ExchangeBalance[] = [];
+    for (const [k, v] of Object.entries(map)) {
+      if (k.startsWith('availableorder')) {
+        const cur = k.replace('availableorder', '').toUpperCase();
+        const avail = Number(v);
+        const locked = Number(map[`inorder${cur}`] ?? 0);
+        if (Number.isFinite(avail) && (avail > 0 || locked > 0)) {
+          out.push({ currency: cur, available: String(v), locked: String(locked) });
+        }
+      }
+    }
+    return out.sort((a, b) => Number(b.available) - Number(a.available));
+  },
+
+  async fetchOpenOrders(exchange: ExchangeId, creds: ExchangeCredentials, rawSymbol: string): Promise<ExchangeOrder[]> {
+    const symbol = normalizePair(rawSymbol);
+    const pairLower = symbol.toLowerCase();
+    const [base] = symbol.split('_');
+
+    if (exchange === 'POLONIEX') {
+      const path = '/orders';
+      const ts = String(Date.now());
+      const sig = await signPoloniexV3('GET', path, { symbol }, null, ts, creds.apiSecret);
+      const list = (await proxyFetch(`${BASE_URLS.POLONIEX}${path}?symbol=${symbol}`, 'GET', {
+        key: creds.apiKey,
+        signTimestamp: ts,
+        signature: sig,
+      })) as Array<Record<string, string>>;
+      return (list || []).map((o) => ({
+        orderId: o.id || '',
+        symbol: o.symbol || symbol,
+        side: o.side || '',
+        type: o.type || '',
+        price: o.price || 'MARKET',
+        quantity: o.quantity || o.amount || '0',
+        status: o.state || 'NEW',
+      }));
+    }
+
+    if (exchange === 'GATE_IO') {
+      const path = '/api/v4/spot/orders';
+      const qs = `currency_pair=${symbol}&status=open`;
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = await signGateIoV4('GET', path, qs, '', ts, creds.apiSecret);
+      const list = (await proxyFetch(`${BASE_URLS.GATE_IO}${path}?${qs}`, 'GET', {
+        KEY: creds.apiKey,
+        Timestamp: ts,
+        SIGN: sig,
+      })) as Array<Record<string, string>>;
+      return (list || []).map((o) => ({
+        orderId: o.id || '',
+        symbol: o.currency_pair || symbol,
+        side: (o.side || '').toUpperCase(),
+        type: (o.type || '').toUpperCase(),
+        price: o.price || 'MARKET',
+        quantity: o.amount || '0',
+        status: (o.status || 'OPEN').toUpperCase(),
+      }));
+    }
+
+    if (exchange === 'COINCHECK') {
+      const url = `${BASE_URLS.COINCHECK}/api/exchange/orders/opens`;
+      const headers = await coincheckSignedHeaders(url, '', creds);
+      const obj = (await proxyFetch(url, 'GET', headers)) as {
+        success?: boolean;
+        error?: string;
+        orders?: Array<Record<string, unknown>>;
+      };
+      if (obj?.success === false) {
+        throw new Error(obj.error || 'Gagal memuat order terbuka Coincheck');
+      }
+      return (obj.orders || []).map((o) => ({
+        orderId: String(o.id ?? ''),
+        symbol: String(o.pair ?? symbol).toUpperCase(),
+        side: String(o.order_type ?? '').toUpperCase().includes('BUY') ? 'BUY' : 'SELL',
+        type: String(o.order_type ?? '').toUpperCase().includes('MARKET') ? 'MARKET' : 'LIMIT',
+        price: o.rate ? String(o.rate) : 'MARKET',
+        quantity: String(o.pending_amount ?? o.amount ?? '0'),
+        status: 'OPEN',
+      }));
+    }
+
+    if (exchange === 'YOBIT') {
+      const data = await tapiPost('YOBIT', creds, { method: 'ActiveOrders', pair: pairLower });
+      if (Number(data.success) !== 1) {
+        const err = String(data.error || '');
+        if (err.toLowerCase().includes('no orders')) return [];
+        throw new Error(err || 'Gagal memuat order terbuka YoBit');
+      }
+      const map = (data.return || {}) as Record<string, Record<string, unknown>>;
+      return Object.entries(map).map(([id, o]) => ({
+        orderId: id,
+        symbol: String(o.pair ?? symbol).toUpperCase(),
+        side: String(o.type ?? '').toUpperCase(),
+        type: 'LIMIT',
+        price: String(o.rate ?? '0'),
+        quantity: String(o.amount ?? '0'),
+        status: 'OPEN',
+      }));
+    }
+
+    if (exchange === 'ZAIF') {
+      const data = await tapiPost('ZAIF', creds, { method: 'active_orders', currency_pair: pairLower });
+      if (Number(data.success) !== 1) {
+        throw new Error(String(data.error || 'Gagal memuat order terbuka Zaif'));
+      }
+      const map = (data.return || {}) as Record<string, Record<string, unknown>>;
+      return Object.entries(map).map(([id, o]) => ({
+        orderId: id,
+        symbol: String(o.currency_pair ?? symbol).toUpperCase(),
+        side: String(o.action ?? '').toLowerCase() === 'bid' ? 'BUY' : 'SELL',
+        type: 'LIMIT',
+        price: String(o.price ?? '0'),
+        quantity: String(o.amount ?? '0'),
+        status: 'OPEN',
+      }));
+    }
+
+    // BITBNS
+    const res = await bitbnsSignedPost(`/api/trade/v1/listOpenOrders/${base}`, creds, {});
+    if (res.status === 0) {
+      return [];
+    }
+    const list = (res.data || []) as Array<Record<string, unknown>>;
+    return list.map((o) => ({
+      orderId: String(o.entry_id ?? o.id ?? ''),
+      symbol,
+      side: Number(o.type) === 0 ? 'BUY' : 'SELL',
+      type: 'LIMIT',
+      price: String(o.rate ?? '0'),
+      quantity: String(o.btc ?? o.quantity ?? '0'),
+      status: 'OPEN',
+    }));
+  },
+
+  async placeOrder(
+    exchange: ExchangeId,
+    creds: ExchangeCredentials,
+    rawSymbol: string,
+    side: 'BUY' | 'SELL',
+    type: 'LIMIT' | 'MARKET',
+    price: string | null,
+    quantity: string,
+    limits?: ExchangeTradeLimits | null,
+  ): Promise<string> {
+    const symbol = normalizePair(rawSymbol);
+    const [base] = symbol.split('_');
+    const { payload } = buildExchangeOrderPayload({
+      exchange,
+      symbol,
+      side,
+      type,
+      price,
+      quantityOrAmount: quantity,
+      limits,
+    });
+
+    if (exchange === 'POLONIEX') {
+      const bodyJson = JSON.stringify(payload);
+      const path = '/orders';
+      const ts = String(Date.now());
+      const sig = await signPoloniexV3('POST', path, {}, bodyJson, ts, creds.apiSecret);
+      try {
+        const res = (await proxyFetch(
+          `${BASE_URLS.POLONIEX}${path}`,
+          'POST',
+          { key: creds.apiKey, signTimestamp: ts, signature: sig, 'Content-Type': 'application/json' },
+          bodyJson,
+        )) as { id?: string };
+        return res?.id || 'OK';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('24104')) {
+          const [, quote] = symbol.split('_');
+          const hint =
+            type === 'MARKET' && side === 'BUY'
+              ? `Untuk Market Buy di Poloniex, masukkan nominal dalam ${quote} (misal min. ${limits?.minAmount ?? 1} ${quote}, maks. ${limits?.amountScale ?? 2} desimal).`
+              : `Pastikan jumlah ${base} memenuhi minimum (${limits?.minQuantity ?? 0}) & maks. ${limits?.quantityScale ?? 6} desimal, serta total ≥ ${limits?.minAmount ?? 1} ${quote}.`;
+          throw new Error(`${msg} — ${hint}`);
+        }
+        throw err;
+      }
+    }
+
+    if (exchange === 'GATE_IO') {
+      const bodyJson = JSON.stringify(payload);
+      const path = '/api/v4/spot/orders';
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = await signGateIoV4('POST', path, '', bodyJson, ts, creds.apiSecret);
+      const res = (await proxyFetch(
+        `${BASE_URLS.GATE_IO}${path}`,
+        'POST',
+        { KEY: creds.apiKey, Timestamp: ts, SIGN: sig, 'Content-Type': 'application/json' },
+        bodyJson,
+      )) as { id?: string };
+      return res?.id || 'OK';
+    }
+
+    if (exchange === 'COINCHECK') {
+      const url = `${BASE_URLS.COINCHECK}/api/exchange/orders`;
+      const bodyJson = JSON.stringify(payload);
+      const headers = await coincheckSignedHeaders(url, bodyJson, creds);
+      const res = (await proxyFetch(url, 'POST', headers, bodyJson)) as {
+        success?: boolean;
+        error?: string;
+        id?: string | number;
+      };
+      if (res?.success === false) {
+        throw new Error(res.error || 'Gagal mengirim order Coincheck');
+      }
+      return res?.id !== undefined ? String(res.id) : 'OK';
+    }
+
+    if (exchange === 'YOBIT') {
+      const data = await tapiPost('YOBIT', creds, { method: 'Trade', ...payload });
+      if (Number(data.success) !== 1) {
+        throw new Error(String(data.error || 'Gagal mengirim order YoBit'));
+      }
+      const ret = (data.return || {}) as { order_id?: string | number };
+      return ret.order_id !== undefined ? String(ret.order_id) : 'OK';
+    }
+
+    if (exchange === 'ZAIF') {
+      const data = await tapiPost('ZAIF', creds, { method: 'trade', ...payload });
+      if (Number(data.success) !== 1) {
+        throw new Error(String(data.error || 'Gagal mengirim order Zaif'));
+      }
+      const ret = (data.return || {}) as { order_id?: string | number };
+      return ret.order_id !== undefined ? String(ret.order_id) : 'OK';
+    }
+
+    // BITBNS
+    const endpoint = side === 'BUY' ? `/api/trade/v1/placeBuyOrder/${base}` : `/api/trade/v1/placeSellOrder/${base}`;
+    const res = await bitbnsSignedPost(endpoint, creds, {
+      quantity: Number(payload.quantity),
+      rate: Number(payload.rate),
+    });
+    if (res.status === 0) {
+      throw new Error(String(res.error || res.data || 'Gagal mengirim order Bitbns'));
+    }
+    return String(res.id ?? 'OK');
+  },
+
+  async cancelOrder(exchange: ExchangeId, creds: ExchangeCredentials, orderId: string, rawSymbol: string): Promise<boolean> {
+    const symbol = normalizePair(rawSymbol);
+    const [base] = symbol.split('_');
+    const safeId = orderId.trim();
+    if (!/^[a-zA-Z0-9_-]+$/.test(safeId)) throw new Error('ID order tidak valid');
+
+    if (exchange === 'POLONIEX') {
+      const path = `/orders/${safeId}`;
+      const ts = String(Date.now());
+      const sig = await signPoloniexV3('DELETE', path, {}, null, ts, creds.apiSecret);
+      await proxyFetch(`${BASE_URLS.POLONIEX}${path}`, 'DELETE', { key: creds.apiKey, signTimestamp: ts, signature: sig });
+      return true;
+    }
+
+    if (exchange === 'GATE_IO') {
+      const path = `/api/v4/spot/orders/${safeId}`;
+      const qs = `currency_pair=${symbol}`;
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = await signGateIoV4('DELETE', path, qs, '', ts, creds.apiSecret);
+      await proxyFetch(`${BASE_URLS.GATE_IO}${path}?${qs}`, 'DELETE', { KEY: creds.apiKey, Timestamp: ts, SIGN: sig });
+      return true;
+    }
+
+    if (exchange === 'COINCHECK') {
+      const url = `${BASE_URLS.COINCHECK}/api/exchange/orders/${safeId}`;
+      const headers = await coincheckSignedHeaders(url, '', creds);
+      const res = (await proxyFetch(url, 'DELETE', headers)) as { success?: boolean; error?: string };
+      if (res?.success === false) {
+        throw new Error(res.error || 'Gagal membatalkan order Coincheck');
+      }
+      return true;
+    }
+
+    if (exchange === 'YOBIT') {
+      const data = await tapiPost('YOBIT', creds, { method: 'CancelOrder', order_id: safeId });
+      if (Number(data.success) !== 1) {
+        throw new Error(String(data.error || 'Gagal membatalkan order YoBit'));
+      }
+      return true;
+    }
+
+    if (exchange === 'ZAIF') {
+      const data = await tapiPost('ZAIF', creds, { method: 'cancel_order', order_id: safeId });
+      if (Number(data.success) !== 1) {
+        throw new Error(String(data.error || 'Gagal membatalkan order Zaif'));
+      }
+      return true;
+    }
+
+    // BITBNS
+    const res = await bitbnsSignedPost(`/api/trade/v1/cancelOrder/${base}`, creds, { entry_id: safeId });
+    if (res.status === 0) {
+      throw new Error(String(res.error || res.data || 'Gagal membatalkan order Bitbns'));
+    }
+    return true;
+  },
+};
