@@ -64,14 +64,29 @@ export async function checkLatestGithubRelease(currentVersion: string): Promise<
   if (!resp.ok || !json.tag_name) {
     throw new Error(json.error || 'Gagal memeriksa rilis GitHub');
   }
-  const apk = (json.assets || []).find((a) => a.name?.toLowerCase().endsWith('.apk') && a.browser_download_url);
+  const safeGithubHttpsUrl = (raw?: string | null, allowObjects = false): string | null => {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      const allowed = host === 'github.com' || (allowObjects && (host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com'));
+      return allowed ? parsed.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+  const fallbackReleaseUrl = 'https://github.com/soeb168/xemvault-nem-wallet/releases/latest';
+  const apk = (json.assets || []).find(
+    (a) => a.name?.toLowerCase().endsWith('.apk') && safeGithubHttpsUrl(a.browser_download_url, true),
+  );
   return {
     currentVersion: normalizeVersion(currentVersion),
     latestVersion: normalizeVersion(json.tag_name),
-    releaseTitle: json.name || `XemVault ${json.tag_name}`,
+    releaseTitle: (json.name || `XemVault ${json.tag_name}`).slice(0, 120),
     releaseNotes: (json.body || '').slice(0, 600),
-    releasePageUrl: json.html_url || 'https://github.com/soeb168/xemvault-nem-wallet/releases/latest',
-    apkDownloadUrl: apk?.browser_download_url || null,
+    releasePageUrl: safeGithubHttpsUrl(json.html_url) || fallbackReleaseUrl,
+    apkDownloadUrl: safeGithubHttpsUrl(apk?.browser_download_url, true),
     hasUpdate: isNewerVersion(json.tag_name, currentVersion),
     checkedAtMs: Date.now(),
   };

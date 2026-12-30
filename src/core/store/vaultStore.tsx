@@ -23,7 +23,7 @@ import { WorldCatalog } from '../i18n/worldCatalog.ts';
 import { NemAddressValidator } from '../security/nemAddressValidator.ts';
 import { NemCryptoEngine, type SignedNemTransaction } from '../security/nemCryptoEngine.ts';
 import { KeystoreVault } from '../security/keystoreVault.ts';
-import { QuantumVaultEngine, PQ_ALGO_TAG } from '../security/quantumVaultEngine.ts';
+import { QuantumVaultEngine, PQ_ALGO_TAG, PQ_PORTABLE_BACKUP_TAG } from '../security/quantumVaultEngine.ts';
 import { WalletSecurityAuditor } from '../security/walletSecurityAuditor.ts';
 import { WalletLockManager } from '../security/walletLockManager.ts';
 import { NemNisClient } from '../network/nemNisClient.ts';
@@ -250,7 +250,7 @@ interface VaultContextValue {
   setSyncIntervalSeconds: (sec: number) => void;
 
   runDeepSecurityAudit: (silent?: boolean) => Promise<SecurityAuditReport>;
-  preparePostQuantumBackup: (wallet: WalletAccountEntity) => Promise<PostQuantumBackupBundle>;
+  preparePostQuantumBackup: (wallet: WalletAccountEntity, backupPassword?: string) => Promise<PostQuantumBackupBundle>;
   confirmPostQuantumBackup: (address: string, pqFingerprint: string) => void;
 
   updatePrefs: (patch: Partial<VaultPreferences>) => void;
@@ -1018,12 +1018,29 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [activeNode, emitToast],
   );
 
-  const preparePostQuantumBackup = useCallback(async (wallet: WalletAccountEntity): Promise<PostQuantumBackupBundle> => {
+  const preparePostQuantumBackup = useCallback(async (wallet: WalletAccountEntity, backupPassword?: string): Promise<PostQuantumBackupBundle> => {
     if (!wallet.encryptedPrivateKey) throw new Error('Wallet ini tidak memiliki private key (watch-only).');
     const privHex = await KeystoreVault.decrypt(wallet.encryptedPrivateKey);
-    const { fingerprintHex, envelope } = await QuantumVaultEngine.sealWithFreshHybridBundle(
-      JSON.stringify({ address: wallet.address, label: wallet.label, privateKeyHex: privHex, createdAt: new Date().toISOString() }),
-    );
+    const payloadJson = JSON.stringify({
+      address: wallet.address,
+      label: wallet.label,
+      network: wallet.network,
+      privateKeyHex: privHex,
+      createdAt: new Date().toISOString(),
+    });
+    if (backupPassword && backupPassword.trim().length > 0) {
+      const { fingerprintHex, bundleJson } = await QuantumVaultEngine.sealPortableBackup(payloadJson, backupPassword);
+      return {
+        walletLabel: wallet.label,
+        walletAddress: wallet.address,
+        network: wallet.network,
+        pqFingerprint: fingerprintHex,
+        algorithm: PQ_PORTABLE_BACKUP_TAG,
+        sealedEnvelope: bundleJson,
+        privateKeyHex: privHex,
+      };
+    }
+    const { fingerprintHex, envelope } = await QuantumVaultEngine.sealWithFreshHybridBundle(payloadJson);
     return {
       walletLabel: wallet.label,
       walletAddress: wallet.address,

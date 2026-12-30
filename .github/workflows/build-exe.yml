@@ -38,8 +38,10 @@ jobs:
         run: npm run build
 
       - name: Bundle production server (dist-server/server.mjs)
+        shell: pwsh
         run: |
-          npm install --no-save esbuild electron electron-builder
+          New-Item -ItemType Directory -Force -Path dist-server | Out-Null
+          npm install --no-save --no-audit --no-fund esbuild electron electron-builder
           npx esbuild server.ts --bundle --platform=node --format=esm --target=node22 --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" --outfile=dist-server/server.mjs
 
       - name: Prepare 256x256 Windows app icon

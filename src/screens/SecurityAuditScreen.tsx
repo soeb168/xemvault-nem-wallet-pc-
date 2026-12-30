@@ -12,9 +12,13 @@ import {
   XCircle,
   FileText,
   Coffee,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
-import type { PostQuantumBackupBundle, WalletAccountEntity } from '../core/types.ts';
+import type { NemNetworkId, PostQuantumBackupBundle, WalletAccountEntity } from '../core/types.ts';
+import { QuantumVaultEngine } from '../core/security/quantumVaultEngine.ts';
+import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { DonateModal } from '../components/DonateModal.tsx';
 
@@ -28,34 +32,68 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
     preparePostQuantumBackup,
     confirmPostQuantumBackup,
     convertWalletToWatchOnly,
+    addWalletWithSecurity,
     emitToast,
   } = useVault();
 
   const [pqBundle, setPqBundle] = useState<PostQuantumBackupBundle | null>(null);
   const [pqTarget, setPqTarget] = useState<WalletAccountEntity | null>(null);
+  const [pqPassword, setPqPassword] = useState('');
+  const [pqPasswordError, setPqPasswordError] = useState('');
   const [pqLoading, setPqLoading] = useState(false);
   const [showPrivKey, setShowPrivKey] = useState(false);
   const [watchOnlyTarget, setWatchOnlyTarget] = useState<WalletAccountEntity | null>(null);
   const [donateOpen, setDonateOpen] = useState(false);
 
+  // Restore from portable PQ backup V2
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreJson, setRestoreJson] = useState('');
+  const [restorePass, setRestorePass] = useState('');
+  const [restoreError, setRestoreError] = useState('');
+  const [restoreBusy, setRestoreBusy] = useState(false);
+
   useEffect(() => {
     if (!auditReport) void runDeepSecurityAudit(true);
   }, [auditReport, runDeepSecurityAudit]);
 
-  const handleOpenPqBackup = async (wallet: WalletAccountEntity) => {
+  const handleOpenPqBackup = (wallet: WalletAccountEntity) => {
     setPqTarget(wallet);
-    setPqLoading(true);
+    setPqPassword('');
+    setPqPasswordError('');
+    setPqLoading(false);
     setShowPrivKey(false);
     setPqBundle(null);
+  };
+
+  const handleSealPqBackup = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!pqTarget) return;
+    if (pqPassword.length < 8) {
+      setPqPasswordError('Password amplop tahan kuantum minimal 8 karakter.');
+      return;
+    }
+    setPqPasswordError('');
+    setPqLoading(true);
     try {
-      const bundle = await preparePostQuantumBackup(wallet);
+      const bundle = await preparePostQuantumBackup(pqTarget, pqPassword);
       setPqBundle(bundle);
     } catch (err) {
-      emitToast(err instanceof Error ? err.message : 'Gagal membuat cadangan post-quantum');
-      setPqTarget(null);
+      setPqPasswordError(err instanceof Error ? err.message : 'Gagal membuat cadangan post-quantum');
     } finally {
       setPqLoading(false);
     }
+  };
+
+  const handleDownloadPqBundle = () => {
+    if (!pqBundle) return;
+    const blob = new Blob([pqBundle.sealedEnvelope], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xemvault-pq-${pqBundle.walletAddress.slice(0, 8).toLowerCase()}.xvq.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    emitToast('File cadangan tahan kuantum (.xvq.json) diunduh');
   };
 
   const handleConfirmPq = () => {
@@ -63,7 +101,62 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
     confirmPostQuantumBackup(pqTarget.address, pqBundle.pqFingerprint);
     setPqTarget(null);
     setPqBundle(null);
+    setPqPassword('');
     void runDeepSecurityAudit(true);
+  };
+
+  const handleRestoreFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 100_000) {
+      setRestoreError('Ukuran file terlalu besar (maks. 100 KB).');
+      return;
+    }
+    const text = await file.text();
+    setRestoreJson(text);
+    setRestoreError('');
+  };
+
+  const handleRestoreSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setRestoreError('');
+    setRestoreBusy(true);
+    try {
+      const { plaintext, fingerprintHex } = await QuantumVaultEngine.openPortableBackup(restoreJson, restorePass);
+      const parsed = JSON.parse(plaintext) as {
+        address?: string;
+        label?: string;
+        network?: string;
+        privateKeyHex?: string;
+      };
+      const cleanAddr = NemAddressValidator.normalizeAddress(parsed.address || '');
+      const detectedNet: NemNetworkId =
+        parsed.network === 'TESTNET' ? 'TESTNET' : NemAddressValidator.detectNetwork(cleanAddr) || 'MAINNET';
+      if (!NemAddressValidator.isValidAddress(cleanAddr, detectedNet) || !parsed.privateKeyHex) {
+        throw new Error('Isi amplop cadangan tidak memiliki alamat/kunci NEM yang valid.');
+      }
+      const res = await addWalletWithSecurity({
+        label: (parsed.label || 'Wallet Kuantum').slice(0, 48),
+        address: cleanAddr,
+        privateKeyHex: parsed.privateKeyHex,
+        pqProtected: true,
+        hasMnemonicBackup: true,
+        pqFingerprint: fingerprintHex,
+      });
+      if (!res.ok) {
+        setRestoreError(res.message);
+        return;
+      }
+      emitToast(`Berhasil memulihkan wallet PQ (${fingerprintHex})`);
+      setRestoreOpen(false);
+      setRestoreJson('');
+      setRestorePass('');
+      void runDeepSecurityAudit(true);
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Gagal membuka cadangan kuantum');
+    } finally {
+      setRestoreBusy(false);
+    }
   };
 
   const score = auditReport?.score ?? 0;
@@ -135,8 +228,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-bold text-vault-text">Laporan Uji Pra-Build (.exe) & Malware</p>
               <p className="text-xs text-vault-text-secondary">
-                10/10 uji otomatis lulus (Ed25519, ML-KEM-1024, ML-DSA-65, PBKDF2, QR Kata Kunci & PIN 6 Digit, Anti-XSS/Origin/Redirect, Poloniex 24104, Gate.io v4, 0 temuan malware di 36 file, 0 kerentanan dependensi). Tersimpan di{' '}
-                <span className="font-mono text-nem-cyan">SECURITY_TEST_REPORT.md</span> siap unggah ke GitHub.
+                Seluruh 19/19 uji otomatis lulus (Ed25519, ML-KEM-1024, ML-DSA-65, Cadangan Pulih Kuantum V2, BIP-39, PBKDF2, QR, Anti-XSS/DNS/Path Traversal, 6 Bursa, Electron EXE). Catatan: transaksi on-chain NEM NIS1 tetap memakai Ed25519-Keccak sesuai protokol jaringan NEM.
               </p>
             </div>
           </div>
@@ -152,26 +244,45 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
       </VaultCard>
 
       {/* Post-Quantum Backup Actions for active/existing wallets */}
-      {activeWallet && activeWallet.hasEncryptedKey && (
-        <VaultCard className="border-nem-teal/30">
-          <div className="flex items-start justify-between gap-3 flex-wrap">
-            <div className="space-y-1 min-w-0">
-              <p className="text-sm font-bold text-vault-text flex items-center gap-2">
-                <Lock className="w-4 h-4 text-nem-teal" />
-                <span>Segel Cadangan Post-Quantum</span>
-              </p>
-              <p className="text-xs text-vault-text-secondary">
-                Bungkus kunci privat <strong className="text-vault-text">{activeWallet.label}</strong> dengan amplop hibrida FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
+      <VaultCard className="border-nem-teal/30">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="space-y-1 min-w-0">
+            <p className="text-sm font-bold text-vault-text flex items-center gap-2">
+              <Lock className="w-4 h-4 text-nem-teal" />
+              <span>Cadangan Tahan Kuantum (Dapat Dipulihkan)</span>
+            </p>
+            <p className="text-xs text-vault-text-secondary">
+              {activeWallet && activeWallet.hasEncryptedKey ? (
+                <>
+                  Bungkus & pulihkan kunci privat <strong className="text-vault-text">{activeWallet.label}</strong> dengan amplop hibrida FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512.
+                </>
+              ) : (
+                'Pulihkan wallet Anda dari file atau teks amplop cadangan pasca-kuantum (.xvq.json).'
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {activeWallet && activeWallet.hasEncryptedKey && (
               <button
                 type="button"
-                onClick={() => void handleOpenPqBackup(activeWallet)}
+                onClick={() => handleOpenPqBackup(activeWallet)}
                 className="px-3.5 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs hover:opacity-90 cursor-pointer"
               >
-                Buat Cadangan PQ
+                Segel & Unduh PQ
               </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setRestoreError('');
+                setRestoreOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-xs font-semibold hover:opacity-90 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Pulihkan PQ</span>
+            </button>
+            {activeWallet && activeWallet.hasEncryptedKey && (
               <button
                 type="button"
                 onClick={() => setWatchOnlyTarget(activeWallet)}
@@ -180,10 +291,10 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
                 <Eye className="w-3.5 h-3.5" />
                 <span>Watch-Only</span>
               </button>
-            </div>
+            )}
           </div>
-        </VaultCard>
-      )}
+        </div>
+      </VaultCard>
 
       {/* Detailed Audit Checks */}
       <div className="space-y-2.5">
@@ -235,7 +346,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
                   </div>
                   <button
                     type="button"
-                    onClick={() => void handleOpenPqBackup(w)}
+                    onClick={() => handleOpenPqBackup(w)}
                     className="px-3 py-1.5 rounded-lg bg-vault-elevated border border-vault-border text-xs font-medium text-vault-text hover:border-nem-teal/50 cursor-pointer"
                   >
                     Segel PQ
@@ -249,31 +360,43 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
       {/* PQ Backup Modal */}
       <ModalSheet
         open={Boolean(pqTarget)}
-        title="Amplop Cadangan Post-Quantum"
-        subtitle={pqTarget ? `${pqTarget.label} • ML-KEM-1024 + ML-DSA-65` : ''}
+        title="Amplop Cadangan Tahan Kuantum (V2)"
+        subtitle={pqTarget ? `${pqTarget.label} • ML-KEM-1024 + ML-DSA-65 + AES-256-GCM` : ''}
         onClose={() => {
           setPqTarget(null);
           setPqBundle(null);
+          setPqPassword('');
+          setPqPasswordError('');
         }}
       >
         {pqLoading ? (
           <div className="py-10 text-center space-y-2">
             <RefreshCw className="w-7 h-7 text-nem-teal animate-spin mx-auto" />
-            <p className="text-xs text-vault-text-secondary">Menghasilkan pasangan kunci ML-KEM-1024 & tanda tangan ML-DSA-65…</p>
+            <p className="text-xs text-vault-text-secondary">Menurunkan kunci ML-KEM-1024 & menandatangani amplop ML-DSA-65…</p>
           </div>
         ) : pqBundle ? (
           <div className="space-y-4">
             <div className="p-3 rounded-xl bg-vault-card border border-vault-border space-y-1">
               <p className="text-[11px] text-vault-text-tertiary">Algoritma</p>
-              <p className="text-xs font-mono text-nem-teal font-semibold">{pqBundle.algorithm}</p>
-              <p className="text-[11px] text-vault-text-tertiary pt-1">Fingerprint SHA3-512</p>
+              <p className="text-xs font-mono text-nem-teal font-semibold break-all">{pqBundle.algorithm}</p>
+              <p className="text-[11px] text-vault-text-tertiary pt-1">Fingerprint SHA3-256</p>
               <p className="text-[11px] font-mono text-vault-text break-all">{pqBundle.pqFingerprint}</p>
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-vault-text-secondary">Amplop Terenkripsi (JSON)</span>
-                <CopyInlineButton value={pqBundle.sealedEnvelope} label="Salin Amplop" onCopied={emitToast} />
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-medium text-vault-text-secondary">Amplop Terenkripsi (Dapat Dipulihkan)</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPqBundle}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-[11px] font-semibold text-nem-cyan cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    Unduh .xvq.json
+                  </button>
+                  <CopyInlineButton value={pqBundle.sealedEnvelope} label="Salin JSON" onCopied={emitToast} />
+                </div>
               </div>
               <textarea
                 readOnly
@@ -310,10 +433,89 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
               onClick={handleConfirmPq}
               className="w-full py-3 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 cursor-pointer"
             >
-              Saya Sudah Menyimpan Cadangan
+              Saya Sudah Menyimpan File & Password
             </button>
           </div>
-        ) : null}
+        ) : (
+          <form onSubmit={(e) => void handleSealPqBackup(e)} className="space-y-4">
+            <p className="text-xs text-vault-text-secondary">
+              Masukkan password khusus (minimal 8 karakter) untuk menurunkan kunci pasca-kuantum ML-KEM-1024 & ML-DSA-65 Anda. File cadangan hanya bisa dibuka kembali dengan password yang sama.
+            </p>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-vault-text-secondary">Password Amplop Tahan Kuantum</label>
+              <input
+                type="password"
+                value={pqPassword}
+                onChange={(e) => setPqPassword(e.target.value)}
+                placeholder="Minimal 8 karakter kuat…"
+                autoFocus
+                className="w-full px-3.5 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+            </div>
+            {pqPasswordError && (
+              <div className="p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
+                {pqPasswordError}
+              </div>
+            )}
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 cursor-pointer"
+            >
+              Segel Amplop Kuantum V2
+            </button>
+          </form>
+        )}
+      </ModalSheet>
+
+      {/* Restore from Portable PQ Backup Modal */}
+      <ModalSheet
+        open={restoreOpen}
+        title="Pulihkan dari Cadangan Kuantum"
+        subtitle="Verifikasi tanda tangan ML-DSA-65, dekapsulasi ML-KEM-1024 & dekripsi AES-256-GCM"
+        onClose={() => {
+          setRestoreOpen(false);
+          setRestoreError('');
+        }}
+      >
+        <form onSubmit={(e) => void handleRestoreSubmit(e)} className="space-y-4">
+          <label className="w-full py-4 px-3 rounded-2xl border-2 border-dashed border-vault-border hover:border-nem-teal/60 bg-vault-card flex flex-col items-center justify-center gap-1.5 cursor-pointer">
+            <Upload className="w-5 h-5 text-nem-teal" />
+            <span className="text-xs font-semibold text-vault-text">Unggah File .xvq.json</span>
+            <input type="file" accept=".json,.xvq,application/json" onChange={(e) => void handleRestoreFileUpload(e)} className="hidden" />
+          </label>
+          <div className="space-y-1.5">
+            <label className="text-xs text-vault-text-secondary">Atau tempel JSON Amplop Kuantum V2</label>
+            <textarea
+              rows={4}
+              value={restoreJson}
+              onChange={(e) => setRestoreJson(e.target.value)}
+              placeholder='{"format":"XEMVAULT_PQ_BACKUP_V2",...}'
+              className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-[11px] font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs text-vault-text-secondary">Password Amplop</label>
+            <input
+              type="password"
+              value={restorePass}
+              onChange={(e) => setRestorePass(e.target.value)}
+              placeholder="Masukkan password amplop…"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          {restoreError && (
+            <div className="p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
+              {restoreError}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={restoreBusy || !restoreJson.trim() || !restorePass}
+            className="w-full py-3 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            {restoreBusy ? 'Memverifikasi ML-DSA-65…' : 'Verifikasi & Pulihkan Wallet'}
+          </button>
+        </form>
       </ModalSheet>
 
       {/* Convert to Watch-Only Modal */}

@@ -234,6 +234,10 @@ export const AddWalletModal: React.FC<{
         qrPassword,
       );
       const wallet = NemCryptoEngine.deriveFromPrivateKeyHex(privHex, network);
+      if (pendingEncQr.expectedAddress && wallet.address !== pendingEncQr.expectedAddress) {
+        setError('Alamat hasil dekripsi tidak cocok dengan alamat di metadata QR. Periksa pilihan jaringan atau file QR.');
+        return;
+      }
       const res = await onSubmit({
         label: label.trim() || pendingEncQr.walletName,
         address: wallet.address,

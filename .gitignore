@@ -31,6 +31,7 @@ debug.keystore.base64
 *wallet*.json
 *backup*.json
 *mnemonic*
+!/src/core/security/mnemonicWalletEngine.ts
 *recovery-phrase*
 
 # Local Databases & Logs

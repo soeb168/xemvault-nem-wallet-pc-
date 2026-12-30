@@ -215,6 +215,9 @@ export const KeystoreVault = {
     if (parts.length !== 2) throw new Error('Format ciphertext tidak valid');
     const iv = fromB64(parts[0]);
     const ct = fromB64(parts[1]);
+    if (iv.length !== 12 || ct.length < 16) {
+      throw new Error('Panjang IV atau tag autentikasi AES-GCM tidak valid');
+    }
     const key = await getMasterKey();
     const plainBuf = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: iv as unknown as BufferSource },

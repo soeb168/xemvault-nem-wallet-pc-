@@ -11,11 +11,22 @@ export interface PqEnvelope {
   sealB64: string;
 }
 
+export interface PortablePqBackupBundle {
+  format: 'XEMVAULT_PQ_BACKUP_V2';
+  version: 2;
+  algorithm: string;
+  fingerprintHex: string;
+  saltB64: string;
+  iterations: number;
+  envelope: PqEnvelope;
+}
+
 export interface QuantumSelfTestResult {
   kyberRoundTripPassed: boolean;
   kyberTamperRejected: boolean;
   dilithiumSignVerifyPassed: boolean;
   dilithiumForgeryRejected: boolean;
+  portableBackupPassed: boolean;
   detail: string;
 }
 
@@ -43,7 +54,45 @@ function b64Decode(b64: string): Uint8Array {
   return out;
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
 export const PQ_ALGO_TAG = 'MLKEM1024+MLDSA65+AES256GCM+SHA3';
+export const PQ_PORTABLE_BACKUP_TAG = 'MLKEM1024+MLDSA65+AES256GCM+SHA3-512+PBKDF2';
+const PQ_DEFAULT_ITERATIONS = 210_000;
+const KEM_DOMAIN = new TextEncoder().encode('XEMVAULT-MLKEM1024-SEED-V2');
+const DSA_DOMAIN = new TextEncoder().encode('XEMVAULT-MLDSA65-SEED-V2');
+
+async function deriveMasterBytesFromPassword(
+  password: string,
+  salt: Uint8Array,
+  iterations: number,
+): Promise<Uint8Array> {
+  const passBytes = new TextEncoder().encode(password);
+  try {
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      passBytes as unknown as BufferSource,
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    );
+    const bits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        salt: salt as unknown as BufferSource,
+        iterations,
+      },
+      keyMaterial,
+      512,
+    );
+    return new Uint8Array(bits);
+  } finally {
+    passBytes.fill(0);
+  }
+}
 
 export const QuantumVaultEngine = {
   sha3_256(...inputs: Uint8Array[]): Uint8Array {
@@ -58,12 +107,148 @@ export const QuantumVaultEngine = {
     return [env.algorithm, env.encapsulationB64, env.ivB64, env.ciphertextB64, env.sealB64].join('|');
   },
 
+  async deriveHybridKeypairsFromPassword(
+    password: string,
+    salt: Uint8Array,
+    iterations = PQ_DEFAULT_ITERATIONS,
+  ): Promise<{
+    kyb: { publicKey: Uint8Array; secretKey: Uint8Array };
+    dil: { publicKey: Uint8Array; secretKey: Uint8Array };
+    fingerprintHex: string;
+  }> {
+    const master = await deriveMasterBytesFromPassword(password, salt, iterations);
+    const kemSeed = this.sha3_512(KEM_DOMAIN, salt, master);
+    const dsaSeed = this.sha3_512(DSA_DOMAIN, salt, master).slice(0, 32);
+    try {
+      const kyb = ml_kem1024.keygen(kemSeed);
+      const dil = ml_dsa65.keygen(dsaSeed);
+      const fpBytes = this.sha3_256(kyb.publicKey, dil.publicKey);
+      const fingerprintHex = NemCryptoEngine.bytesToHex(fpBytes).slice(0, 16).toUpperCase();
+      return { kyb, dil, fingerprintHex };
+    } finally {
+      master.fill(0);
+      kemSeed.fill(0);
+      dsaSeed.fill(0);
+    }
+  },
+
+  /**
+   * Seals a plaintext payload into a portable, password-protected, FULLY RESTORABLE
+   * post-quantum backup bundle (FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512).
+   */
+  async sealPortableBackup(
+    plaintext: string,
+    password: string,
+    iterations = PQ_DEFAULT_ITERATIONS,
+  ): Promise<{ fingerprintHex: string; bundleJson: string; bundle: PortablePqBackupBundle }> {
+    if (!password || password.length < 8) {
+      throw new Error('Password amplop tahan kuantum minimal 8 karakter.');
+    }
+    const safeIterations = Math.min(1_000_000, Math.max(100_000, Math.floor(iterations)));
+    const salt = new Uint8Array(32);
+    crypto.getRandomValues(salt);
+    const { kyb, dil, fingerprintHex } = await this.deriveHybridKeypairsFromPassword(password, salt, safeIterations);
+    try {
+      const envelope = await this.sealHybrid(plaintext, kyb.publicKey, dil.secretKey);
+      const bundle: PortablePqBackupBundle = {
+        format: 'XEMVAULT_PQ_BACKUP_V2',
+        version: 2,
+        algorithm: PQ_PORTABLE_BACKUP_TAG,
+        fingerprintHex,
+        saltB64: b64Encode(salt),
+        iterations: safeIterations,
+        envelope,
+      };
+      return {
+        fingerprintHex,
+        bundle,
+        bundleJson: JSON.stringify(bundle),
+      };
+    } finally {
+      kyb.secretKey.fill(0);
+      dil.secretKey.fill(0);
+    }
+  },
+
+  /**
+   * Opens and authenticates a portable post-quantum backup bundle.
+   * Re-derives ML-KEM-1024 + ML-DSA-65 keypairs from password + salt, verifies fingerprint,
+   * verifies ML-DSA-65 signature, decapsulates ML-KEM-1024 secret, and decrypts AES-256-GCM.
+   */
+  async openPortableBackup(bundleJson: string, password: string): Promise<{ plaintext: string; fingerprintHex: string }> {
+    if (!password) throw new Error('Password cadangan wajib diisi.');
+    if (!bundleJson || bundleJson.length > 100_000) {
+      throw new Error('Format atau ukuran cadangan kuantum tidak valid.');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bundleJson.trim());
+    } catch {
+      throw new Error('File/teks cadangan kuantum bukan JSON yang valid.');
+    }
+    if (!isPlainObject(parsed)) {
+      throw new Error('Struktur cadangan kuantum tidak valid.');
+    }
+    const format = parsed.format;
+    const version = parsed.version;
+    const algorithm = parsed.algorithm;
+    const fingerprintHex = typeof parsed.fingerprintHex === 'string' ? parsed.fingerprintHex.toUpperCase() : '';
+    const saltB64 = typeof parsed.saltB64 === 'string' ? parsed.saltB64 : '';
+    const iterations = Number(parsed.iterations ?? 0);
+    const envRaw = parsed.envelope;
+
+    if (
+      format !== 'XEMVAULT_PQ_BACKUP_V2' ||
+      version !== 2 ||
+      algorithm !== PQ_PORTABLE_BACKUP_TAG ||
+      !fingerprintHex ||
+      !saltB64 ||
+      !Number.isInteger(iterations) ||
+      iterations < 100_000 ||
+      iterations > 1_000_000 ||
+      !isPlainObject(envRaw)
+    ) {
+      throw new Error('Metadata amplop cadangan pasca-kuantum tidak cocok atau rusak.');
+    }
+
+    const salt = b64Decode(saltB64);
+    if (salt.length !== 32) {
+      throw new Error('Panjang salt cadangan kuantum tidak valid.');
+    }
+
+    const envelope: PqEnvelope = {
+      algorithm: String(envRaw.algorithm ?? ''),
+      encapsulationB64: String(envRaw.encapsulationB64 ?? ''),
+      ivB64: String(envRaw.ivB64 ?? ''),
+      ciphertextB64: String(envRaw.ciphertextB64 ?? ''),
+      sealB64: String(envRaw.sealB64 ?? ''),
+    };
+
+    const { kyb, dil, fingerprintHex: derivedFp } = await this.deriveHybridKeypairsFromPassword(
+      password,
+      salt,
+      iterations,
+    );
+    try {
+      if (derivedFp !== fingerprintHex) {
+        throw new Error('Password salah — fingerprint kunci pasca-kuantum tidak cocok.');
+      }
+      const plaintext = await this.openHybrid(envelope, kyb.secretKey, dil.publicKey);
+      return { plaintext, fingerprintHex: derivedFp };
+    } finally {
+      kyb.secretKey.fill(0);
+      dil.secretKey.fill(0);
+    }
+  },
+
   async sealWithFreshHybridBundle(plaintext: string): Promise<{ fingerprintHex: string; envelope: PqEnvelope }> {
     const kyb = ml_kem1024.keygen();
     const dil = ml_dsa65.keygen();
     const fpBytes = this.sha3_256(kyb.publicKey, dil.publicKey);
     const fingerprintHex = NemCryptoEngine.bytesToHex(fpBytes).slice(0, 16).toUpperCase();
     const envelope = await this.sealHybrid(plaintext, kyb.publicKey, dil.secretKey);
+    kyb.secretKey.fill(0);
+    dil.secretKey.fill(0);
     return { fingerprintHex, envelope };
   },
 
@@ -114,6 +299,10 @@ export const QuantumVaultEngine = {
     const iv = b64Decode(envelope.ivB64);
     const ciphertext = b64Decode(envelope.ciphertextB64);
     const seal = b64Decode(envelope.sealB64);
+
+    if (iv.length !== 12 || ciphertext.length < 16) {
+      throw new Error('Panjang IV atau ciphertext envelope PQ tidak valid');
+    }
 
     const signedPayload = this.sha3_512(encapsulation, iv, ciphertext);
     const valid = ml_dsa65.verify(seal, signedPayload, mlDsaPublicKey);
@@ -176,12 +365,32 @@ export const QuantumVaultEngine = {
       altered[0] ^= 0x01;
       const forgeryRejected = !ml_dsa65.verify(sig, altered, dil.publicKey);
 
+      // Test restorable portable backup round-trip + wrong password rejection
+      let portableOk = false;
+      try {
+        const sealed = await this.sealPortableBackup(sample, 'PqSelfTest#2026', 100_000);
+        const opened = await this.openPortableBackup(sealed.bundleJson, 'PqSelfTest#2026');
+        let wrongPwRejected = false;
+        try {
+          await this.openPortableBackup(sealed.bundleJson, 'WrongPassword#999');
+        } catch {
+          wrongPwRejected = true;
+        }
+        portableOk = opened.plaintext === sample && opened.fingerprintHex === sealed.fingerprintHex && wrongPwRejected;
+      } catch {
+        portableOk = false;
+      }
+
+      kyb.secretKey.fill(0);
+      dil.secretKey.fill(0);
+
       return {
         kyberRoundTripPassed: roundTripOk,
         kyberTamperRejected: tamperRejected,
         dilithiumSignVerifyPassed: sigOk,
         dilithiumForgeryRejected: forgeryRejected,
-        detail: 'FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512 terverifikasi',
+        portableBackupPassed: portableOk,
+        detail: 'FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512 + PBKDF2 terverifikasi',
       };
     } catch (err) {
       return {
@@ -189,6 +398,7 @@ export const QuantumVaultEngine = {
         kyberTamperRejected: false,
         dilithiumSignVerifyPassed: false,
         dilithiumForgeryRejected: false,
+        portableBackupPassed: false,
         detail: err instanceof Error ? err.message : 'Gagal menjalankan uji pasca-kuantum',
       };
     }

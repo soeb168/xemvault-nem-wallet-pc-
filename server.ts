@@ -1,6 +1,8 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,7 +41,7 @@ function isPrivateOrLoopbackIpv4(host: string): boolean {
 }
 
 function isBlockedHost(rawHost: string): boolean {
-  const lower = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const lower = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!lower) return true;
   if (
     lower === 'localhost' ||
@@ -98,6 +100,56 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   }
 }
 
+async function assertPublicDnsHost(hostname: string): Promise<void> {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (isBlockedHost(clean)) {
+    throw new Error('Alamat jaringan internal atau loopback tidak diizinkan');
+  }
+  if (net.isIP(clean) !== 0) return;
+  const records = await dns.lookup(clean, { all: true, verbatim: true });
+  if (!records.length) {
+    throw new Error('Hostname tidak dapat diresolusi');
+  }
+  for (const rec of records) {
+    if (isBlockedHost(rec.address)) {
+      throw new Error('Hostname mengarah ke alamat jaringan internal atau loopback');
+    }
+  }
+}
+
+async function readTextLimited(resp: Response, maxBytes = 2_000_000): Promise<string> {
+  if (!resp.body) return '';
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          throw new Error('Respons server melebihi batas ukuran aman');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -105,7 +157,7 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
-    res.setHeader('Content-Security-Policy', "object-src 'none'; base-uri 'self'");
+    res.setHeader('Content-Security-Policy', "object-src 'none'; base-uri 'self'; form-action 'self'");
     next();
   });
   app.use(express.json({ limit: '512kb' }));
@@ -215,23 +267,32 @@ async function startServer() {
     }
   });
 
-  // 2) NEM NIS1 Node Proxy (CORS bypass + strict SSRF guard)
+  // 2) NEM NIS1 Node Proxy (CORS bypass + strict SSRF & DNS rebinding guard)
   app.post('/api/nis/proxy', async (req, res) => {
     try {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Payload permintaan harus berupa objek JSON' });
+        return;
+      }
       const { baseUrl, path: apiPath, method = 'GET', body } = req.body as {
-        baseUrl?: string;
-        path?: string;
-        method?: string;
+        baseUrl?: unknown;
+        path?: unknown;
+        method?: unknown;
         body?: unknown;
       };
       if (
+        typeof baseUrl !== 'string' ||
+        typeof apiPath !== 'string' ||
+        typeof method !== 'string' ||
         !baseUrl ||
         !apiPath ||
         !apiPath.startsWith('/') ||
         apiPath.startsWith('//') ||
         apiPath.includes('\\') ||
         apiPath.includes('@') ||
-        /[\r\n]/.test(apiPath)
+        apiPath.includes('..') ||
+        /%2e/i.test(apiPath) ||
+        /[\x00-\x1f\x7f\r\n]/.test(apiPath)
       ) {
         res.status(400).json({ error: 'Parameter baseUrl dan path wajib valid' });
         return;
@@ -251,6 +312,7 @@ async function startServer() {
         res.status(403).json({ error: 'Host tidak diizinkan' });
         return;
       }
+      await assertPublicDnsHost(parsedTarget.hostname);
 
       const startMs = Date.now();
       const timeoutMs = apiPath.startsWith('/heartbeat') || apiPath.startsWith('/chain/height') ? 4000 : 7500;
@@ -268,7 +330,7 @@ async function startServer() {
         timeoutMs,
       );
       const latencyMs = Math.max(1, Date.now() - startMs);
-      const text = await upstream.text();
+      const text = await readTextLimited(upstream, 2_000_000);
       let parsed: unknown = null;
       try {
         parsed = text ? JSON.parse(text) : null;
@@ -359,21 +421,39 @@ async function startServer() {
   // 4) Strict Exchange REST Proxy (allowlisted official exchanges only)
   app.post('/api/exchange/proxy', async (req, res) => {
     try {
-      const { url, method = 'GET', headers = {}, body } = req.body as {
-        url?: string;
-        method?: string;
-        headers?: Record<string, string>;
-        body?: string;
-      };
-      if (!url || /[\\\r\n]/.test(url)) {
-        res.status(400).json({ error: 'URL wajib diisi' });
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Payload permintaan harus berupa objek JSON' });
         return;
       }
-      const parsed = new URL(url.trim());
+      const { url, method = 'GET', headers = {}, body } = req.body as {
+        url?: unknown;
+        method?: unknown;
+        headers?: unknown;
+        body?: unknown;
+      };
+      if (
+        typeof url !== 'string' ||
+        typeof method !== 'string' ||
+        !url ||
+        /[\\\x00-\x1f\x7f\r\n]/.test(url) ||
+        url.includes('..') ||
+        /%2e/i.test(url)
+      ) {
+        res.status(400).json({ error: 'URL wajib diisi dan valid' });
+        return;
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(url.trim());
+      } catch {
+        res.status(400).json({ error: 'Format URL tidak valid' });
+        return;
+      }
+      const normalizedHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
       if (
         parsed.protocol !== 'https:' ||
-        isBlockedHost(parsed.hostname) ||
-        !ALLOWED_EXCHANGE_HOSTS.has(parsed.hostname.toLowerCase())
+        isBlockedHost(normalizedHost) ||
+        !ALLOWED_EXCHANGE_HOSTS.has(normalizedHost)
       ) {
         res.status(403).json({
           error:
@@ -381,14 +461,24 @@ async function startServer() {
         });
         return;
       }
-      if (parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
-        res.status(403).json({ error: 'Port atau kredensial URL tidak diizinkan' });
+      if (
+        parsed.pathname.includes('..') ||
+        /%2e/i.test(parsed.pathname) ||
+        parsed.username ||
+        parsed.password ||
+        (parsed.port && parsed.port !== '443')
+      ) {
+        res.status(403).json({ error: 'Path, port, atau kredensial URL tidak diizinkan' });
         return;
       }
 
       const upperMethod = method.toUpperCase();
       if (!['GET', 'POST', 'DELETE'].includes(upperMethod)) {
         res.status(400).json({ error: 'Metode tidak didukung' });
+        return;
+      }
+      if (body !== undefined && typeof body !== 'string') {
+        res.status(400).json({ error: 'Body exchange harus berupa string' });
         return;
       }
 
@@ -411,15 +501,17 @@ async function startServer() {
         'application/json',
         'application/x-www-form-urlencoded',
       ]);
-      for (const [k, v] of Object.entries(headers)) {
-        const lk = k.toLowerCase();
-        if (!allowedHeaderNames.has(lk) || typeof v !== 'string') continue;
-        if (/[\r\n\0]/.test(v) || v.length > 512) continue;
-        if (lk === 'content-type') {
-          const baseCt = v.split(';')[0].trim().toLowerCase();
-          if (!allowedContentTypes.has(baseCt)) continue;
+      if (isPlainObject(headers)) {
+        for (const [k, v] of Object.entries(headers)) {
+          const lk = k.toLowerCase();
+          if (!allowedHeaderNames.has(lk) || typeof v !== 'string') continue;
+          if (/[\r\n\0]/.test(v) || v.length > 512) continue;
+          if (lk === 'content-type') {
+            const baseCt = v.split(';')[0].trim().toLowerCase();
+            if (!allowedContentTypes.has(baseCt)) continue;
+          }
+          safeHeaders[k] = v;
         }
-        safeHeaders[k] = v;
       }
 
       const upstream = await fetchWithTimeout(
@@ -432,7 +524,7 @@ async function startServer() {
         },
         9000,
       );
-      const text = await upstream.text();
+      const text = await readTextLimited(upstream, 1_500_000);
       res.status(upstream.status).type('application/json').send(text || '{}');
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Exchange unreachable' });
@@ -516,17 +608,28 @@ async function startServer() {
   // 7) Safe Contact Sheet Webhook Forwarder (Google Apps Script HTTPS only)
   app.post('/api/contact/submit', async (req, res) => {
     try {
-      const { webhookUrl, payload } = req.body as { webhookUrl?: string; payload?: Record<string, unknown> };
-      if (!webhookUrl) {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Payload permintaan harus berupa objek JSON.' });
+        return;
+      }
+      const { webhookUrl, payload } = req.body as { webhookUrl?: unknown; payload?: unknown };
+      if (typeof webhookUrl !== 'string' || !webhookUrl) {
         res.status(400).json({ error: 'URL webhook tidak boleh kosong.' });
         return;
       }
-      const parsed = new URL(webhookUrl.trim());
-      if (parsed.protocol !== 'https:' || isBlockedHost(parsed.hostname)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(webhookUrl.trim());
+      } catch {
+        res.status(400).json({ error: 'Format URL webhook tidak valid.' });
+        return;
+      }
+      const hookHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+      if (parsed.protocol !== 'https:' || isBlockedHost(hookHost)) {
         res.status(403).json({ error: 'URL webhook wajib HTTPS publik yang valid.' });
         return;
       }
-      if (!ALLOWED_CONTACT_HOSTS.has(parsed.hostname.toLowerCase())) {
+      if (!ALLOWED_CONTACT_HOSTS.has(hookHost)) {
         res.status(403).json({ error: 'Gunakan URL Web App Google Apps Script resmi (script.google.com).' });
         return;
       }
@@ -542,7 +645,7 @@ async function startServer() {
               hop === 0
                 ? { 'Content-Type': 'application/json', Accept: 'application/json,text/plain,*/*' }
                 : { Accept: 'application/json,text/plain,*/*' },
-            body: hop === 0 ? JSON.stringify(payload || {}) : undefined,
+            body: hop === 0 ? JSON.stringify(isPlainObject(payload) ? payload : {}) : undefined,
             redirect: 'manual',
           },
           10000,
@@ -551,10 +654,11 @@ async function startServer() {
           const loc = upstream.headers.get('location');
           if (!loc) break;
           const nextParsed = new URL(loc, currentUrl);
+          const nextHost = nextParsed.hostname.toLowerCase().replace(/\.+$/, '');
           if (
             nextParsed.protocol !== 'https:' ||
-            isBlockedHost(nextParsed.hostname) ||
-            !ALLOWED_CONTACT_HOSTS.has(nextParsed.hostname.toLowerCase())
+            isBlockedHost(nextHost) ||
+            !ALLOWED_CONTACT_HOSTS.has(nextHost)
           ) {
             res.status(403).json({ error: 'Redirect webhook di luar domain resmi ditolak.' });
             return;
@@ -568,7 +672,7 @@ async function startServer() {
         res.status(502).json({ error: 'Tidak ada respons dari webhook.' });
         return;
       }
-      const text = (await upstream.text()).slice(0, 500);
+      const text = (await readTextLimited(upstream, 200_000)).slice(0, 500);
       res.status(upstream.status).json({ ok: upstream.ok, status: upstream.status, body: text });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal mengirim pesan' });
@@ -578,12 +682,17 @@ async function startServer() {
   // 8) Payout Endpoint Ping
   app.post('/api/payout/ping', async (req, res) => {
     try {
-      const { url } = req.body as { url?: string };
-      if (!url) {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Payload permintaan harus berupa objek JSON' });
+        return;
+      }
+      const { url } = req.body as { url?: unknown };
+      if (typeof url !== 'string' || !url) {
         res.status(400).json({ error: 'URL tidak boleh kosong' });
         return;
       }
       const valid = validateNodeUrl(url);
+      await assertPublicDnsHost(new URL(valid).hostname);
       const start = Date.now();
       const resp = await fetchWithTimeout(valid, { method: 'GET', redirect: 'manual' }, 5000);
       res.json({ code: resp.status, latencyMs: Math.max(1, Date.now() - start) });

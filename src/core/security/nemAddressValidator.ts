@@ -91,7 +91,7 @@ export const NemAddressValidator = {
   },
 
   isBlockedHost(rawHost: string): boolean {
-    const lower = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const lower = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
     if (!lower) return true;
     if (
       lower === 'localhost' ||

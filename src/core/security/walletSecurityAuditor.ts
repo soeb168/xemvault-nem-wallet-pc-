@@ -55,16 +55,17 @@ export const WalletSecurityAuditor = {
       pqRes.kyberRoundTripPassed &&
       pqRes.kyberTamperRejected &&
       pqRes.dilithiumSignVerifyPassed &&
-      pqRes.dilithiumForgeryRejected;
+      pqRes.dilithiumForgeryRejected &&
+      pqRes.portableBackupPassed;
     checks.push({
       id: 'pq_hybrid',
-      title: 'Kriptografi Pasca-Kuantum (Kyber-1024 & Dilithium-3)',
+      title: 'Kriptografi Pasca-Kuantum (ML-KEM-1024 & ML-DSA-65)',
       category: 'Pasca-Kuantum',
       severity: pqPassed ? 'PASS' : 'FAIL',
       summary: pqPassed
-        ? 'Enkripsi & tanda tangan PQ aktif dan lolos uji anti-tamper'
+        ? 'Enkripsi, tanda tangan & cadangan pulih PQ aktif serta lolos uji anti-tamper'
         : 'Uji mandiri PQ gagal',
-      detail: `Kyber KEM=${pqRes.kyberRoundTripPassed}, Anti-Tamper KEM=${pqRes.kyberTamperRejected}, Dilithium Sign=${pqRes.dilithiumSignVerifyPassed}, Anti-Pemalsuan=${pqRes.dilithiumForgeryRejected}.`,
+      detail: `ML-KEM=${pqRes.kyberRoundTripPassed}, Anti-Tamper KEM=${pqRes.kyberTamperRejected}, ML-DSA=${pqRes.dilithiumSignVerifyPassed}, Anti-Pemalsuan=${pqRes.dilithiumForgeryRejected}, Cadangan Pulih V2=${pqRes.portableBackupPassed}.`,
     });
 
     // 3. BIP-39 24-word mnemonic + passphrase isolation

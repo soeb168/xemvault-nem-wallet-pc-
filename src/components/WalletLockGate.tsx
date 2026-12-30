@@ -66,11 +66,19 @@ export const WalletLockGate: React.FC<{
   const [pattern, setPattern] = useState<number[]>([]);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockedUntilMs, setLockedUntilMs] = useState(0);
 
   const isPattern = prefs.walletLockType === 'PATTERN';
 
   const handleUnlock = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    const now = Date.now();
+    if (lockedUntilMs > now) {
+      const waitSec = Math.ceil((lockedUntilMs - now) / 1000);
+      setError(`Terlalu banyak percobaan gagal. Coba lagi dalam ${waitSec} detik.`);
+      return;
+    }
     setError('');
     setChecking(true);
     try {
@@ -82,9 +90,19 @@ export const WalletLockGate: React.FC<{
           )
         : await WalletLockManager.verifySecret(password, prefs.lockPasswordHash, prefs.lockPasswordSalt);
       if (ok) {
+        setFailedAttempts(0);
+        setLockedUntilMs(0);
         onUnlocked();
       } else {
-        setError(isPattern ? 'Pola tidak cocok. Coba lagi.' : 'Password salah. Coba lagi.');
+        const nextFail = failedAttempts + 1;
+        setFailedAttempts(nextFail);
+        if (nextFail >= 5) {
+          setLockedUntilMs(Date.now() + 30_000);
+          setFailedAttempts(0);
+          setError('Terlalu banyak percobaan gagal. Dikunci sementara selama 30 detik.');
+        } else {
+          setError(isPattern ? 'Pola tidak cocok. Coba lagi.' : 'Password salah. Coba lagi.');
+        }
         setPattern([]);
       }
     } finally {

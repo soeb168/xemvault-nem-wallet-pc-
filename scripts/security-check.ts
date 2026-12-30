@@ -10,6 +10,7 @@ import { WalletLockManager } from '../src/core/security/walletLockManager.ts';
 import { NemAddressValidator } from '../src/core/security/nemAddressValidator.ts';
 import { NemQrParser } from '../src/core/security/nemQrParser.ts';
 import { KeystoreVault } from '../src/core/security/keystoreVault.ts';
+import { MnemonicWalletEngine } from '../src/core/security/mnemonicWalletEngine.ts';
 import { buildExchangeOrderPayload, normalizeOrderDecimal } from '../src/core/network/exchangeTradingClient.ts';
 
 interface TestResult {
@@ -522,16 +523,143 @@ async function runAll() {
     const hasWorkflowGate =
       wf.includes('scripts/security-check.ts') &&
       wf.includes('electron-builder --win') &&
-      wf.includes('SHA256SUMS.txt');
+      wf.includes('SHA256SUMS.txt') &&
+      fs.existsSync('public/assets/img_xem_balance_logo.png');
     record(
       'EXE-01',
       'Build Windows EXE',
       'Hardening Electron & gerbang uji keamanan pada workflow GitHub Actions',
       hasElectronGuards && hasWorkflowGate,
-      `Electron guards=${hasElectronGuards}, Workflow gate & SHA-256=${hasWorkflowGate}`,
+      `Electron guards=${hasElectronGuards}, Workflow gate, ikon & SHA-256=${hasWorkflowGate}`,
     );
   } catch (err) {
     record('EXE-01', 'Build Windows EXE', 'Electron EXE check', false, String(err));
+  }
+
+  // 16. BIP-39 12/24-word mnemonic, checksum validation, determinism, passphrase & index isolation
+  try {
+    const words12 = MnemonicWalletEngine.generateMnemonicWords(false);
+    const words24 = MnemonicWalletEngine.generateMnemonicWords(true);
+    const phrase = words24.join(' ');
+    const valid = MnemonicWalletEngine.validateMnemonicPhrase(phrase) === phrase;
+    let invalidRejected = false;
+    try {
+      MnemonicWalletEngine.validateMnemonicPhrase('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon invalid');
+    } catch {
+      invalidRejected = true;
+    }
+    const wA1 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passA', 'MAINNET', 0);
+    const wA2 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passA', 'MAINNET', 0);
+    const wB = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passB', 'MAINNET', 0);
+    const wIdx1 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passA', 'MAINNET', 1);
+    const quiz = MnemonicWalletEngine.pickQuizPositions(words24.length, 3);
+    const ok =
+      words12.length === 12 &&
+      words24.length === 24 &&
+      valid &&
+      invalidRejected &&
+      wA1.wallet.address === wA2.wallet.address &&
+      wA1.wallet.address !== wB.wallet.address &&
+      wA1.wallet.address !== wIdx1.wallet.address &&
+      quiz.length === 3 &&
+      new Set(quiz).size === 3;
+    record(
+      'BIP39-01',
+      'Frasa Kata BIP-39',
+      'Generator 12/24 kata, checksum, deterministik, isolasi passphrase & indeks',
+      ok,
+      `12w/24w OK=${words12.length === 12 && words24.length === 24}, Invalid ditolak=${invalidRejected}, Deterministik=${wA1.wallet.address === wA2.wallet.address}, Isolasi passphrase=${wA1.wallet.address !== wB.wallet.address}, Isolasi indeks=${wA1.wallet.address !== wIdx1.wallet.address}`,
+    );
+  } catch (err) {
+    record('BIP39-01', 'Frasa Kata BIP-39', 'BIP-39 self-test', false, String(err));
+  }
+
+  // 17. Hardened QR Parser (oversized / array / trailing dot) & Server DNS Rebinding / Bounded Reads
+  try {
+    const hugeQr = 'A'.repeat(20_000);
+    const arrayQr = '[{"type":2,"addr":"NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD"}]';
+    const oversizedRejected = NemQrParser.parse(hugeQr).kind === 'invalid';
+    const arrayRejected = NemQrParser.parse(arrayQr).kind === 'invalid';
+    const trailingDotBlocked = NemAddressValidator.isBlockedHost('localhost.') && NemAddressValidator.isBlockedHost('127.0.0.1.');
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const hasDnsGuard = srv.includes('assertPublicDnsHost') && srv.includes('dns.lookup');
+    const hasBoundedRead = srv.includes('readTextLimited');
+    const hasTraversalBlock = srv.includes("apiPath.includes('..')") && srv.includes("parsed.pathname.includes('..')");
+    const hasFormActionCsp = srv.includes("form-action 'self'");
+    const gitignore = fs.readFileSync('.gitignore', 'utf8');
+    const tracksMnemonicEngine = gitignore.includes('!/src/core/security/mnemonicWalletEngine.ts');
+    const marketSrc = fs.readFileSync('src/core/network/marketAndUtils.ts', 'utf8');
+    const validatesGithubUrl = marketSrc.includes('safeGithubHttpsUrl');
+    const lockGateSrc = fs.readFileSync('src/components/WalletLockGate.tsx', 'utf8');
+    const hasCooldown = lockGateSrc.includes('lockedUntilMs') && lockGateSrc.includes('nextFail >= 5');
+    const ok =
+      oversizedRejected &&
+      arrayRejected &&
+      trailingDotBlocked &&
+      hasDnsGuard &&
+      hasBoundedRead &&
+      hasTraversalBlock &&
+      hasFormActionCsp &&
+      tracksMnemonicEngine &&
+      validatesGithubUrl &&
+      hasCooldown;
+    record(
+      'HARDEN-01',
+      'Penguatan Menyeluruh',
+      'DNS rebinding guard, batas respons, path traversal, QR bounds, URL GitHub & cooldown lock',
+      ok,
+      `DNS=${hasDnsGuard}, BoundedRead=${hasBoundedRead}, Traversal=${hasTraversalBlock}, QR=${oversizedRejected && arrayRejected}, TrailingDot=${trailingDotBlocked}, GitIgnore=${tracksMnemonicEngine}, GitHubURL=${validatesGithubUrl}, LockCooldown=${hasCooldown}`,
+    );
+  } catch (err) {
+    record('HARDEN-01', 'Penguatan Menyeluruh', 'Hardening check', false, String(err));
+  }
+
+  // 18. Restorable Portable Post-Quantum Backup (ML-KEM-1024 + ML-DSA-65 + AES-256-GCM + SHA3-512 + PBKDF2)
+  try {
+    const sample = JSON.stringify({ address: 'NB3TESTADDRESS', privateKeyHex: 'a'.repeat(64) });
+    const sealed = await QuantumVaultEngine.sealPortableBackup(sample, 'Ku@ntumVault#2026', 100_000);
+    const opened = await QuantumVaultEngine.openPortableBackup(sealed.bundleJson, 'Ku@ntumVault#2026');
+    let wrongPwRejected = false;
+    try {
+      await QuantumVaultEngine.openPortableBackup(sealed.bundleJson, 'SalahPassword#123');
+    } catch {
+      wrongPwRejected = true;
+    }
+    const tamperedBundle = JSON.parse(sealed.bundleJson);
+    const rawSig = Buffer.from(tamperedBundle.envelope.sealB64, 'base64');
+    rawSig[0] ^= 0xff;
+    tamperedBundle.envelope.sealB64 = rawSig.toString('base64');
+    let forgeryRejected = false;
+    try {
+      await QuantumVaultEngine.openPortableBackup(JSON.stringify(tamperedBundle), 'Ku@ntumVault#2026');
+    } catch {
+      forgeryRejected = true;
+    }
+    const tamperedCt = JSON.parse(sealed.bundleJson);
+    const rawCt = Buffer.from(tamperedCt.envelope.ciphertextB64, 'base64');
+    rawCt[0] ^= 0xff;
+    tamperedCt.envelope.ciphertextB64 = rawCt.toString('base64');
+    let ctTamperRejected = false;
+    try {
+      await QuantumVaultEngine.openPortableBackup(JSON.stringify(tamperedCt), 'Ku@ntumVault#2026');
+    } catch {
+      ctTamperRejected = true;
+    }
+    const ok =
+      opened.plaintext === sample &&
+      opened.fingerprintHex === sealed.fingerprintHex &&
+      wrongPwRejected &&
+      forgeryRejected &&
+      ctTamperRejected;
+    record(
+      'PQ-02',
+      'Cadangan Kuantum V2',
+      'Segel & pulihkan amplop ML-KEM-1024 + ML-DSA-65 + AES-256-GCM + PBKDF2',
+      ok,
+      `Round-trip=${opened.plaintext === sample}, Password salah ditolak=${wrongPwRejected}, Pemalsuan DSA ditolak=${forgeryRejected}, Tamper CT ditolak=${ctTamperRejected}`,
+    );
+  } catch (err) {
+    record('PQ-02', 'Cadangan Kuantum V2', 'Portable PQ backup test', false, String(err));
   }
 
   const passedCount = results.filter((r) => r.passed).length;

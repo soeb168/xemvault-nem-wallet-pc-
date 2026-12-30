@@ -76,29 +76,55 @@ async function pbkdf2Key(password: string, salt: Uint8Array, rounds: number): Pr
 
 export const NemQrParser = {
   parse(rawContent: string): ParsedNemQr {
+    if (rawContent.length > 16_384) {
+      return { kind: 'invalid', reason: 'Ukuran payload QR terlalu besar (maks. 16 KB).' };
+    }
     const trimmed = rawContent.trim().replace(/^\uFEFF/, '');
     if (!trimmed) return { kind: 'invalid', reason: 'Kode QR kosong.' };
 
+    const sanitizeText = (val: unknown, fallback = ''): string =>
+      typeof val === 'string'
+        ? val.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 64)
+        : fallback;
+
     if (trimmed.startsWith('{')) {
       try {
-        const root = JSON.parse(trimmed) as Record<string, unknown>;
+        const parsedJson: unknown = JSON.parse(trimmed);
+        if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+          return { kind: 'invalid', reason: 'Format JSON QR harus berupa objek.' };
+        }
+        const root = parsedJson as Record<string, unknown>;
         const type = Number(root.type ?? -1);
-        const data = (root.data as Record<string, unknown>) || root;
+        const maybeData = root.data;
+        const data: Record<string, unknown> =
+          maybeData && typeof maybeData === 'object' && !Array.isArray(maybeData)
+            ? (maybeData as Record<string, unknown>)
+            : root;
         const netIdRaw = Number(root.network_id ?? data.network_id ?? data.networkId ?? 0);
         const netFromId: NemNetworkId | null = netIdRaw === -104 || netIdRaw === 152 ? 'TESTNET' : netIdRaw === 104 ? 'MAINNET' : null;
 
-        const hasPriv = 'priv_key' in data || 'enc_priv' in data || 'encryptedPrivateKey' in data;
-        if (type === 1 || type === 2 || (type === -1 && ('addr' in data || 'address' in data) && !hasPriv)) {
+        const hasPriv =
+          Object.prototype.hasOwnProperty.call(data, 'priv_key') ||
+          Object.prototype.hasOwnProperty.call(data, 'enc_priv') ||
+          Object.prototype.hasOwnProperty.call(data, 'encryptedPrivateKey');
+        if (
+          type === 1 ||
+          type === 2 ||
+          (type === -1 &&
+            (Object.prototype.hasOwnProperty.call(data, 'addr') ||
+              Object.prototype.hasOwnProperty.call(data, 'address')) &&
+            !hasPriv)
+        ) {
           const rawAddr = String(data.addr ?? data.address ?? '');
           const addr = NemAddressValidator.normalizeAddress(rawAddr);
-          const label = String(data.name ?? data.label ?? '').trim() || undefined;
+          const label = sanitizeText(data.name ?? data.label) || undefined;
           const net = NemAddressValidator.detectNetwork(addr);
           if (!net) return { kind: 'invalid', reason: 'Alamat NEM di dalam QR tidak valid.' };
           return { kind: 'address', address: addr, label, network: net };
         }
 
         if (type === 3 || hasPriv) {
-          const walletName = String(data.name ?? data.label ?? '').trim() || 'Wallet XEM PC';
+          const walletName = sanitizeText(data.name ?? data.label, 'Wallet XEM PC') || 'Wallet XEM PC';
           const privKey = String(data.priv_key ?? data.enc_priv ?? data.encryptedPrivateKey ?? '').trim();
           const salt = String(data.salt ?? data.iv ?? '').trim();
           const rawExpected = String(data.addr ?? data.address ?? '');
