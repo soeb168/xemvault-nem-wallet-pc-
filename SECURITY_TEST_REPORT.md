@@ -5,7 +5,7 @@
 - **Tanggal Uji**: 30 Desember 2026
 - **Skrip Uji**: `npx tsx scripts/security-check.ts`
 - **Audit Dependensi**: `bun audit` (246 paket diperiksa)
-- **Ringkasan Hasil**: **15/15 Lulus (0 Gagal)** · **0 Kerentanan Dependensi** · **0 Pola Malware/Injeksi di 36 File Sumber**
+- **Ringkasan Hasil**: **16/16 Lulus (0 Gagal)** · **0 Kerentanan Dependensi** · **0 Pola Malware/Injeksi di 36 File Sumber**
 
 ---
 
@@ -28,6 +28,7 @@
 | `UI-01` | Keamanan Antarmuka | Tanpa `window.alert`/`open`/`confirm`/`prompt`, tanpa `document.cookie` & nonce Coincheck monotonik | **PASS** | **0 pola berbahaya** di **35 file UI**, Coincheck nonce monotonik=`true` |
 | `STORE-01` | Penyimpanan Lokal | Enkripsi penuh AES-256-GCM, *non-extractable* keystore (IndexedDB) & `.gitignore` ketat | **PASS** | Envelope=`true`, Tamper ditolak=`true`, Non-extractable IDB=`true`, `.gitignore`=`true` |
 | `SWAP-01` | Menu Swap | Arah swap dikunci satu arah hanya **XYM ke XEM** | **PASS** | Satu arah `XYM → XEM`=`true` |
+| `EXE-01` | Build Windows EXE | Hardening Electron & gerbang uji keamanan pada workflow GitHub Actions | **PASS** | Electron guards=`true`, Workflow gate & SHA-256=`true` |
 
 ## 2. Penguatan Keamanan Terbaru (`server.ts` & Client)
 

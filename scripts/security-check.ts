@@ -508,6 +508,32 @@ async function runAll() {
     record('SWAP-01', 'Menu Swap', 'Swap direction check', false, String(err));
   }
 
+  // 15. Windows EXE Desktop Wrapper Hardening & CI Security Gate
+  try {
+    const mainCjs = fs.readFileSync('electron/main.cjs', 'utf8');
+    const wf = fs.readFileSync('.github/workflows/build-exe.yml', 'utf8');
+    const hasElectronGuards =
+      mainCjs.includes('contextIsolation: true') &&
+      mainCjs.includes('nodeIntegration: false') &&
+      mainCjs.includes('sandbox: true') &&
+      mainCjs.includes('setWindowOpenHandler') &&
+      mainCjs.includes("HOST: '127.0.0.1'") &&
+      mainCjs.includes("win.webContents.on('will-navigate'");
+    const hasWorkflowGate =
+      wf.includes('scripts/security-check.ts') &&
+      wf.includes('electron-builder --win') &&
+      wf.includes('SHA256SUMS.txt');
+    record(
+      'EXE-01',
+      'Build Windows EXE',
+      'Hardening Electron & gerbang uji keamanan pada workflow GitHub Actions',
+      hasElectronGuards && hasWorkflowGate,
+      `Electron guards=${hasElectronGuards}, Workflow gate & SHA-256=${hasWorkflowGate}`,
+    );
+  } catch (err) {
+    record('EXE-01', 'Build Windows EXE', 'Electron EXE check', false, String(err));
+  }
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.length - passedCount;
   console.log(`\nSUMMARY: ${passedCount}/${results.length} PASSED, ${failedCount} FAILED`);

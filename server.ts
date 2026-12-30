@@ -7,7 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const HOST = '0.0.0.0';
+const HOST = process.env.HOST || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
@@ -600,10 +600,16 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = process.env.DIST_DIR
+      ? path.resolve(process.env.DIST_DIR)
+      : path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get('*', (_req, res) => {
+      app.use((req, res, next) => {
+        if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+          next();
+          return;
+        }
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

@@ -1,0 +1,49 @@
+{
+  "appId": "com.xemvault.nem.desktop",
+  "productName": "XemVault",
+  "copyright": "XemVault Open Source",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "electron/**/*",
+    "package.json",
+    "!node_modules/**/*",
+    "!src/**/*",
+    "!scripts/**/*",
+    "!docs/**/*",
+    "!dist/**/*"
+  ],
+  "extraResources": [
+    {
+      "from": "dist",
+      "to": "dist"
+    },
+    {
+      "from": "dist-server",
+      "to": "dist-server"
+    }
+  ],
+  "win": {
+    "icon": "build-assets/icon-256.png",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "artifactName": "XemVault-Setup-v${version}.exe"
+  },
+  "portable": {
+    "artifactName": "XemVault-Portable-v${version}.exe"
+  },
+  "asar": true
+}

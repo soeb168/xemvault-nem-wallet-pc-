@@ -22,6 +22,7 @@ Lihat panduan lengkap aman di **[`docs/GITHUB_DUAL_VERSION_GUIDE.md`](./docs/GIT
 - **Wallet HP (Android Kotlin/Compose)** → Tetap aman di branch **`main`** (atau folder **`android/`**).
 - **Wallet PC (React / TypeScript / Vite / Express)** → Disimpan di branch **`pc-web`** (atau folder **`pc/`**).
 - **Unduhan Siap Pakai (`.apk` & `.exe`)** → Diterbitkan bersama di **GitHub Releases**.
+- **Build File `.exe` Otomatis (Windows)** → Lihat panduan **[`docs/BUILD_EXE_GUIDE.md`](./docs/BUILD_EXE_GUIDE.md)** (workflow `.github/workflows/build-exe.yml`).
 
 ---
 
