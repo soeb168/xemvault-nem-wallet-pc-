@@ -14,10 +14,11 @@ import {
   Coffee,
   Download,
   Upload,
+  FileSignature,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
 import type { NemNetworkId, PostQuantumBackupBundle, WalletAccountEntity } from '../core/types.ts';
-import { QuantumVaultEngine } from '../core/security/quantumVaultEngine.ts';
+import { QuantumVaultEngine, type QuantumOwnershipProof } from '../core/security/quantumVaultEngine.ts';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { DonateModal } from '../components/DonateModal.tsx';
@@ -51,6 +52,22 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
   const [restorePass, setRestorePass] = useState('');
   const [restoreError, setRestoreError] = useState('');
   const [restoreBusy, setRestoreBusy] = useState(false);
+
+  // Post-Quantum ML-DSA-65 Proof Sign & Verify
+  const [proofOpen, setProofOpen] = useState(false);
+  const [proofTab, setProofTab] = useState<'sign' | 'verify'>('sign');
+  const [proofMessage, setProofMessage] = useState('');
+  const [proofPassword, setProofPassword] = useState('');
+  const [proofBusy, setProofBusy] = useState(false);
+  const [proofError, setProofError] = useState('');
+  const [signedProofJson, setSignedProofJson] = useState('');
+  const [signedProof, setSignedProof] = useState<QuantumOwnershipProof | null>(null);
+  const [verifyInput, setVerifyInput] = useState('');
+  const [verifyResult, setVerifyResult] = useState<{
+    valid: boolean;
+    reason: string;
+    proof?: QuantumOwnershipProof;
+  } | null>(null);
 
   useEffect(() => {
     if (!auditReport) void runDeepSecurityAudit(true);
@@ -159,6 +176,62 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
     }
   };
 
+  const handleSignQuantumProof = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!activeWallet) {
+      setProofError('Pilih wallet aktif terlebih dahulu.');
+      return;
+    }
+    setProofError('');
+    setProofBusy(true);
+    try {
+      const { proof, proofJson } = await QuantumVaultEngine.signQuantumProof(
+        activeWallet.address,
+        proofMessage,
+        proofPassword,
+      );
+      setSignedProof(proof);
+      setSignedProofJson(proofJson);
+      emitToast(`Bukti tahan kuantum ditandatangani (${proof.fingerprintHex})`);
+    } catch (err) {
+      setProofError(err instanceof Error ? err.message : 'Gagal membuat bukti ML-DSA-65');
+    } finally {
+      setProofBusy(false);
+    }
+  };
+
+  const handleDownloadProof = () => {
+    if (!signedProofJson || !signedProof) return;
+    const blob = new Blob([signedProofJson], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xemvault-proof-${signedProof.address.slice(0, 8).toLowerCase()}.xvproof.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    emitToast('File bukti ML-DSA-65 (.xvproof.json) diunduh');
+  };
+
+  const handleVerifyFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 40_000) {
+      setVerifyResult({ valid: false, reason: 'Ukuran file terlalu besar (maks. 40 KB).' });
+      return;
+    }
+    const text = await file.text();
+    setVerifyInput(text);
+    setVerifyResult(QuantumVaultEngine.verifyQuantumProof(text));
+  };
+
+  const handleVerifySubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setVerifyResult(QuantumVaultEngine.verifyQuantumProof(verifyInput));
+  };
+
+  const keyWallets = wallets.filter((w) => w.hasEncryptedKey);
+  const sealedCount = keyWallets.filter((w) => w.pqProtected).length;
+
   const score = auditReport?.score ?? 0;
   const scoreColor = score >= 80 ? 'text-nem-teal' : score >= 50 ? 'text-nem-amber' : 'text-vault-error';
 
@@ -254,12 +327,17 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
             <p className="text-xs text-vault-text-secondary">
               {activeWallet && activeWallet.hasEncryptedKey ? (
                 <>
-                  Bungkus & pulihkan kunci privat <strong className="text-vault-text">{activeWallet.label}</strong> dengan amplop hibrida FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512.
+                  Bungkus & pulihkan kunci privat <strong className="text-vault-text">{activeWallet.label}</strong> dengan amplop hibrida FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512 (PBKDF2 310.000 iterasi).
                 </>
               ) : (
                 'Pulihkan wallet Anda dari file atau teks amplop cadangan pasca-kuantum (.xvq.json).'
               )}
             </p>
+            {keyWallets.length > 0 && (
+              <p className="text-[11px] font-mono text-nem-teal pt-0.5">
+                Status Perisai Kuantum: {sealedCount}/{keyWallets.length} wallet tersegel ML-KEM-1024 + ML-DSA-65
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             {activeWallet && activeWallet.hasEncryptedKey && (
@@ -281,6 +359,18 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Pulihkan PQ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setProofError('');
+                setVerifyResult(null);
+                setProofOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-vault-elevated border border-nem-teal/40 text-nem-teal text-xs font-semibold hover:bg-nem-teal-dark/50 cursor-pointer"
+            >
+              <FileSignature className="w-3.5 h-3.5" />
+              <span>Bukti ML-DSA-65</span>
             </button>
             {activeWallet && activeWallet.hasEncryptedKey && (
               <button
@@ -554,6 +644,165 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
             </div>
           </div>
         )}
+      </ModalSheet>
+
+      {/* Post-Quantum ML-DSA-65 Sign & Verify Modal */}
+      <ModalSheet
+        open={proofOpen}
+        title="Bukti Tahan Kuantum (ML-DSA-65)"
+        subtitle="Tanda tangani & verifikasi pesan dengan FIPS 204 ML-DSA-65 + SHA3-512 secara offline"
+        onClose={() => {
+          setProofOpen(false);
+          setProofPassword('');
+          setProofError('');
+        }}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-vault-bg border border-vault-border">
+            <button
+              type="button"
+              onClick={() => {
+                setProofTab('sign');
+                setProofError('');
+              }}
+              className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                proofTab === 'sign' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary hover:text-vault-text'
+              }`}
+            >
+              Tanda Tangani
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setProofTab('verify');
+                setVerifyResult(null);
+              }}
+              className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                proofTab === 'verify' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary hover:text-vault-text'
+              }`}
+            >
+              Verifikasi Bukti
+            </button>
+          </div>
+
+          {proofTab === 'sign' ? (
+            <form onSubmit={(e) => void handleSignQuantumProof(e)} className="space-y-3">
+              <div className="p-2.5 rounded-xl bg-vault-card border border-vault-border text-xs">
+                <p className="text-[11px] text-vault-text-tertiary">Alamat NEM Terikat</p>
+                <p className="font-mono text-vault-text break-all">
+                  {activeWallet?.address || 'Belum ada wallet aktif'}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-vault-text-secondary">Pesan / Pernyataan Kepemilikan</label>
+                <textarea
+                  rows={3}
+                  value={proofMessage}
+                  onChange={(e) => setProofMessage(e.target.value)}
+                  maxLength={4000}
+                  placeholder="Contoh: Saya pemilik sah alamat ini per 30 Des 2026"
+                  className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-vault-text-secondary">Password Identitas Kuantum (min. 8 karakter)</label>
+                <input
+                  type="password"
+                  value={proofPassword}
+                  onChange={(e) => setProofPassword(e.target.value)}
+                  placeholder="Tidak menyentuh private key NEM Anda…"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+                />
+              </div>
+              {proofError && (
+                <div className="p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
+                  {proofError}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={proofBusy || !activeWallet || !proofMessage.trim() || proofPassword.length < 8}
+                className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {proofBusy ? 'Menandatangani ML-DSA-65…' : 'Buat Tanda Tangan Kuantum'}
+              </button>
+
+              {signedProofJson && signedProof && (
+                <div className="space-y-2 pt-2 border-t border-vault-border">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-mono text-nem-teal">
+                      FP: {signedProof.fingerprintHex}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadProof}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-[11px] font-semibold text-nem-cyan cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        Unduh .xvproof.json
+                      </button>
+                      <CopyInlineButton value={signedProofJson} label="Salin JSON" onCopied={emitToast} />
+                    </div>
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={4}
+                    value={signedProofJson}
+                    className="w-full p-2.5 rounded-xl bg-vault-bg border border-vault-border font-mono text-[10px] text-vault-text-secondary"
+                  />
+                </div>
+              )}
+            </form>
+          ) : (
+            <form onSubmit={handleVerifySubmit} className="space-y-3">
+              <label className="w-full py-3.5 px-3 rounded-2xl border-2 border-dashed border-vault-border hover:border-nem-teal/60 bg-vault-card flex flex-col items-center justify-center gap-1 cursor-pointer">
+                <Upload className="w-4 h-4 text-nem-teal" />
+                <span className="text-xs font-semibold text-vault-text">Unggah File .xvproof.json</span>
+                <input type="file" accept=".json,.xvproof,application/json" onChange={(e) => void handleVerifyFileUpload(e)} className="hidden" />
+              </label>
+              <div className="space-y-1">
+                <label className="text-xs text-vault-text-secondary">Atau tempel JSON Bukti ML-DSA-65</label>
+                <textarea
+                  rows={4}
+                  value={verifyInput}
+                  onChange={(e) => setVerifyInput(e.target.value)}
+                  placeholder='{"format":"XEMVAULT_MLDSA65_PROOF_V1",...}'
+                  className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-[11px] font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={!verifyInput.trim()}
+                className="w-full py-2.5 rounded-xl bg-nem-cyan text-slate-950 font-semibold text-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                Verifikasi Tanda Tangan
+              </button>
+              {verifyResult && (
+                <div
+                  className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                    verifyResult.valid
+                      ? 'bg-nem-teal-dark/50 border-nem-teal/40 text-vault-text'
+                      : 'bg-vault-error-bg border-vault-error/30 text-vault-error'
+                  }`}
+                >
+                  <p className="font-bold flex items-center gap-1.5">
+                    {verifyResult.valid ? <CheckCircle2 className="w-4 h-4 text-nem-teal" /> : <XCircle className="w-4 h-4" />}
+                    <span>{verifyResult.reason}</span>
+                  </p>
+                  {verifyResult.valid && verifyResult.proof && (
+                    <div className="space-y-0.5 text-[11px] font-mono text-vault-text-secondary break-all">
+                      <p>Alamat: {verifyResult.proof.address}</p>
+                      <p>Fingerprint: {verifyResult.proof.fingerprintHex}</p>
+                      <p>Waktu: {verifyResult.proof.issuedAt}</p>
+                      <p className="font-sans text-vault-text pt-1">“{verifyResult.proof.message}”</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </form>
+          )}
+        </div>
       </ModalSheet>
 
       <DonateModal open={donateOpen} onClose={() => setDonateOpen(false)} onCopied={emitToast} />

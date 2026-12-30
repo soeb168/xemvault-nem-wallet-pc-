@@ -21,12 +21,26 @@ export interface PortablePqBackupBundle {
   envelope: PqEnvelope;
 }
 
+export interface QuantumOwnershipProof {
+  format: 'XEMVAULT_MLDSA65_PROOF_V1';
+  version: 1;
+  algorithm: 'ML-DSA-65+SHA3-512';
+  address: string;
+  message: string;
+  messageHashHex: string;
+  issuedAt: string;
+  fingerprintHex: string;
+  publicKeyB64: string;
+  signatureB64: string;
+}
+
 export interface QuantumSelfTestResult {
   kyberRoundTripPassed: boolean;
   kyberTamperRejected: boolean;
   dilithiumSignVerifyPassed: boolean;
   dilithiumForgeryRejected: boolean;
   portableBackupPassed: boolean;
+  proofSignVerifyPassed: boolean;
   detail: string;
 }
 
@@ -60,9 +74,14 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 export const PQ_ALGO_TAG = 'MLKEM1024+MLDSA65+AES256GCM+SHA3';
 export const PQ_PORTABLE_BACKUP_TAG = 'MLKEM1024+MLDSA65+AES256GCM+SHA3-512+PBKDF2';
-const PQ_DEFAULT_ITERATIONS = 210_000;
+export const PQ_PROOF_TAG = 'ML-DSA-65+SHA3-512';
+const PQ_DEFAULT_ITERATIONS = 310_000;
+const ML_KEM1024_CT_BYTES = 1568;
+const ML_DSA65_PK_BYTES = 1952;
+const ML_DSA65_SIG_BYTES = 3309;
 const KEM_DOMAIN = new TextEncoder().encode('XEMVAULT-MLKEM1024-SEED-V2');
 const DSA_DOMAIN = new TextEncoder().encode('XEMVAULT-MLDSA65-SEED-V2');
+const PROOF_DOMAIN = new TextEncoder().encode('XEMVAULT-MLDSA65-PROOF-V1');
 
 async function deriveMasterBytesFromPassword(
   password: string,
@@ -300,8 +319,13 @@ export const QuantumVaultEngine = {
     const ciphertext = b64Decode(envelope.ciphertextB64);
     const seal = b64Decode(envelope.sealB64);
 
-    if (iv.length !== 12 || ciphertext.length < 16) {
-      throw new Error('Panjang IV atau ciphertext envelope PQ tidak valid');
+    if (
+      iv.length !== 12 ||
+      ciphertext.length < 16 ||
+      encapsulation.length !== ML_KEM1024_CT_BYTES ||
+      seal.length !== ML_DSA65_SIG_BYTES
+    ) {
+      throw new Error('Panjang parameter kriptografi envelope PQ tidak valid');
     }
 
     const signedPayload = this.sha3_512(encapsulation, iv, ciphertext);
@@ -326,11 +350,160 @@ export const QuantumVaultEngine = {
         cryptoKey,
         ciphertext as unknown as BufferSource,
       );
-      return new TextDecoder().decode(plainBuf);
+      const plainView = new Uint8Array(plainBuf);
+      try {
+        return new TextDecoder().decode(plainView);
+      } finally {
+        plainView.fill(0);
+      }
     } finally {
       sharedSecret.fill(0);
       aesKeyBytes.fill(0);
     }
+  },
+
+  /**
+   * Signs a verifiable post-quantum proof / message using FIPS 204 ML-DSA-65 + SHA3-512.
+   * Derives a domain-separated identity keypair from the user's password + NEM address.
+   * Never touches, decrypts, or exports the NEM private key.
+   */
+  async signQuantumProof(
+    address: string,
+    message: string,
+    password: string,
+    iterations = PQ_DEFAULT_ITERATIONS,
+  ): Promise<{ proof: QuantumOwnershipProof; proofJson: string }> {
+    const cleanAddress = address.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cleanMessage = message.trim();
+    if (!cleanAddress || cleanAddress.length < 20) {
+      throw new Error('Alamat NEM tidak valid untuk bukti tahan kuantum.');
+    }
+    if (!cleanMessage || cleanMessage.length > 4000) {
+      throw new Error('Pesan wajib diisi (maksimal 4000 karakter).');
+    }
+    if (!password || password.length < 8) {
+      throw new Error('Password identitas kuantum minimal 8 karakter.');
+    }
+    const safeIterations = Math.min(1_000_000, Math.max(100_000, Math.floor(iterations)));
+    const salt = this.sha3_256(PROOF_DOMAIN, new TextEncoder().encode(cleanAddress));
+    const master = await deriveMasterBytesFromPassword(password, salt, safeIterations);
+    const dsaSeed = this.sha3_512(PROOF_DOMAIN, salt, master).slice(0, 32);
+    const issuedAt = new Date().toISOString();
+    const messageHashHex = NemCryptoEngine.bytesToHex(
+      this.sha3_512(new TextEncoder().encode(cleanMessage)),
+    ).toUpperCase();
+    const canonical = new TextEncoder().encode(
+      `XEMVAULT_MLDSA65_PROOF_V1|1|${PQ_PROOF_TAG}|${cleanAddress}|${messageHashHex}|${issuedAt}`,
+    );
+    try {
+      const dil = ml_dsa65.keygen(dsaSeed);
+      try {
+        const signature = ml_dsa65.sign(this.sha3_512(canonical), dil.secretKey);
+        const fingerprintHex = NemCryptoEngine.bytesToHex(this.sha3_256(dil.publicKey))
+          .slice(0, 16)
+          .toUpperCase();
+        const proof: QuantumOwnershipProof = {
+          format: 'XEMVAULT_MLDSA65_PROOF_V1',
+          version: 1,
+          algorithm: PQ_PROOF_TAG,
+          address: cleanAddress,
+          message: cleanMessage,
+          messageHashHex,
+          issuedAt,
+          fingerprintHex,
+          publicKeyB64: b64Encode(dil.publicKey),
+          signatureB64: b64Encode(signature),
+        };
+        return { proof, proofJson: JSON.stringify(proof, null, 2) };
+      } finally {
+        dil.secretKey.fill(0);
+      }
+    } finally {
+      master.fill(0);
+      dsaSeed.fill(0);
+    }
+  },
+
+  /**
+   * Verifies a signed FIPS 204 ML-DSA-65 proof JSON offline.
+   * Rejects any tampering to address, message, hash, timestamp, public key, or signature.
+   */
+  verifyQuantumProof(proofJson: string): { valid: boolean; reason: string; proof?: QuantumOwnershipProof } {
+    if (!proofJson || proofJson.length > 40_000) {
+      return { valid: false, reason: 'Ukuran data bukti tidak valid.' };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(proofJson.trim());
+    } catch {
+      return { valid: false, reason: 'Teks bukti bukan JSON yang valid.' };
+    }
+    if (!isPlainObject(parsed)) {
+      return { valid: false, reason: 'Struktur bukti tidak valid.' };
+    }
+    if (
+      parsed.format !== 'XEMVAULT_MLDSA65_PROOF_V1' ||
+      parsed.version !== 1 ||
+      parsed.algorithm !== PQ_PROOF_TAG ||
+      typeof parsed.address !== 'string' ||
+      typeof parsed.message !== 'string' ||
+      typeof parsed.messageHashHex !== 'string' ||
+      typeof parsed.issuedAt !== 'string' ||
+      typeof parsed.fingerprintHex !== 'string' ||
+      typeof parsed.publicKeyB64 !== 'string' ||
+      typeof parsed.signatureB64 !== 'string'
+    ) {
+      return { valid: false, reason: 'Metadata bukti ML-DSA-65 tidak lengkap atau tidak cocok.' };
+    }
+
+    const expectedHash = NemCryptoEngine.bytesToHex(
+      this.sha3_512(new TextEncoder().encode(parsed.message)),
+    ).toUpperCase();
+    if (expectedHash !== parsed.messageHashHex.toUpperCase()) {
+      return { valid: false, reason: 'Hash SHA3-512 pesan tidak cocok — pesan telah diubah!' };
+    }
+
+    let pubKey: Uint8Array;
+    let sig: Uint8Array;
+    try {
+      pubKey = b64Decode(parsed.publicKeyB64);
+      sig = b64Decode(parsed.signatureB64);
+    } catch {
+      return { valid: false, reason: 'Encoding base64 kunci publik/tanda tangan rusak.' };
+    }
+    if (pubKey.length !== ML_DSA65_PK_BYTES || sig.length !== ML_DSA65_SIG_BYTES) {
+      return { valid: false, reason: 'Panjang kunci publik atau tanda tangan ML-DSA-65 tidak valid.' };
+    }
+
+    const expectedFp = NemCryptoEngine.bytesToHex(this.sha3_256(pubKey)).slice(0, 16).toUpperCase();
+    if (expectedFp !== parsed.fingerprintHex.toUpperCase()) {
+      return { valid: false, reason: 'Fingerprint SHA3-256 kunci publik tidak cocok.' };
+    }
+
+    const canonical = new TextEncoder().encode(
+      `XEMVAULT_MLDSA65_PROOF_V1|1|${PQ_PROOF_TAG}|${parsed.address}|${expectedHash}|${parsed.issuedAt}`,
+    );
+    const ok = ml_dsa65.verify(sig, this.sha3_512(canonical), pubKey);
+    if (!ok) {
+      return { valid: false, reason: 'Tanda tangan pasca-kuantum ML-DSA-65 TIDAK valid atau dimodifikasi!' };
+    }
+
+    return {
+      valid: true,
+      reason: 'Tanda tangan FIPS 204 ML-DSA-65 + SHA3-512 terverifikasi asli.',
+      proof: {
+        format: 'XEMVAULT_MLDSA65_PROOF_V1',
+        version: 1,
+        algorithm: PQ_PROOF_TAG,
+        address: parsed.address,
+        message: parsed.message,
+        messageHashHex: expectedHash,
+        issuedAt: parsed.issuedAt,
+        fingerprintHex: expectedFp,
+        publicKeyB64: parsed.publicKeyB64,
+        signatureB64: parsed.signatureB64,
+      },
+    };
   },
 
   async runSelfTest(): Promise<QuantumSelfTestResult> {
@@ -381,6 +554,23 @@ export const QuantumVaultEngine = {
         portableOk = false;
       }
 
+      // Test post-quantum ownership proof sign/verify + tamper rejection
+      let proofOk = false;
+      try {
+        const signed = await this.signQuantumProof(
+          'NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD',
+          sample,
+          'PqProofTest#2026',
+          100_000,
+        );
+        const goodVerify = this.verifyQuantumProof(signed.proofJson);
+        const tamperedObj = { ...signed.proof, message: `${sample}-tampered` };
+        const badVerify = this.verifyQuantumProof(JSON.stringify(tamperedObj));
+        proofOk = goodVerify.valid && !badVerify.valid;
+      } catch {
+        proofOk = false;
+      }
+
       kyb.secretKey.fill(0);
       dil.secretKey.fill(0);
 
@@ -390,6 +580,7 @@ export const QuantumVaultEngine = {
         dilithiumSignVerifyPassed: sigOk,
         dilithiumForgeryRejected: forgeryRejected,
         portableBackupPassed: portableOk,
+        proofSignVerifyPassed: proofOk,
         detail: 'FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-65 + AES-256-GCM + SHA3-512 + PBKDF2 terverifikasi',
       };
     } catch (err) {
@@ -399,6 +590,7 @@ export const QuantumVaultEngine = {
         dilithiumSignVerifyPassed: false,
         dilithiumForgeryRejected: false,
         portableBackupPassed: false,
+        proofSignVerifyPassed: false,
         detail: err instanceof Error ? err.message : 'Gagal menjalankan uji pasca-kuantum',
       };
     }

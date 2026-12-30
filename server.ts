@@ -33,9 +33,12 @@ function isPrivateOrLoopbackIpv4(host: string): boolean {
     a === 127 ||
     a === 10 ||
     a === 0 ||
+    a >= 224 ||
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && octets[2] === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
     (a === 172 && b >= 16 && b <= 31)
   );
 }
@@ -59,7 +62,7 @@ function isBlockedHost(rawHost: string): boolean {
     const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)?.[1];
     if (mapped) return isPrivateOrLoopbackIpv4(mapped);
     if (lower.startsWith('::ffff:')) return true;
-    if (/^(fe8|fe9|fea|feb|fc|fd)/.test(lower)) return true;
+    if (/^(fe8|fe9|fea|feb|fc|fd|ff)/.test(lower)) return true;
     if (lower.replace(/:/g, '').split('').every((c) => c === '0')) return true;
     if (/^0+(:0+)*:0*1$/.test(lower)) return true;
     return false;
@@ -471,6 +474,7 @@ async function startServer() {
         res.status(403).json({ error: 'Path, port, atau kredensial URL tidak diizinkan' });
         return;
       }
+      await assertPublicDnsHost(normalizedHost);
 
       const upperMethod = method.toUpperCase();
       if (!['GET', 'POST', 'DELETE'].includes(upperMethod)) {
@@ -577,7 +581,11 @@ async function startServer() {
 
   // 6) GitHub Releases Update Checker
   app.get('/api/update/check', async (req, res) => {
-    const currentVersion = String(req.query.currentVersion || '1.3.0').replace(/^v/i, '');
+    const currentVersion =
+      String(req.query.currentVersion || '1.3.0')
+        .replace(/^v/i, '')
+        .replace(/[^0-9A-Za-z._-]/g, '')
+        .slice(0, 32) || '1.3.0';
     try {
       const resp = await fetchWithTimeout(
         'https://api.github.com/repos/soeb168/xemvault-nem-wallet/releases/latest',
@@ -629,11 +637,20 @@ async function startServer() {
         res.status(403).json({ error: 'URL webhook wajib HTTPS publik yang valid.' });
         return;
       }
+      if (
+        parsed.username ||
+        parsed.password ||
+        (parsed.port && parsed.port !== '443')
+      ) {
+        res.status(403).json({ error: 'Port atau kredensial URL webhook tidak diizinkan.' });
+        return;
+      }
       if (!ALLOWED_CONTACT_HOSTS.has(hookHost)) {
         res.status(403).json({ error: 'Gunakan URL Web App Google Apps Script resmi (script.google.com).' });
         return;
       }
-      // Follow at most 2 redirects while enforcing HTTPS & ALLOWED_CONTACT_HOSTS on every hop
+      await assertPublicDnsHost(hookHost);
+      // Follow at most 2 redirects while enforcing HTTPS, public DNS, & ALLOWED_CONTACT_HOSTS on every hop
       let currentUrl = parsed.toString();
       let upstream: Response | null = null;
       for (let hop = 0; hop < 3; hop++) {
@@ -657,12 +674,16 @@ async function startServer() {
           const nextHost = nextParsed.hostname.toLowerCase().replace(/\.+$/, '');
           if (
             nextParsed.protocol !== 'https:' ||
+            nextParsed.username ||
+            nextParsed.password ||
+            (nextParsed.port && nextParsed.port !== '443') ||
             isBlockedHost(nextHost) ||
             !ALLOWED_CONTACT_HOSTS.has(nextHost)
           ) {
             res.status(403).json({ error: 'Redirect webhook di luar domain resmi ditolak.' });
             return;
           }
+          await assertPublicDnsHost(nextHost);
           currentUrl = nextParsed.toString();
           continue;
         }
