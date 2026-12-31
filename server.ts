@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import dnsSync from 'node:dns';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 dnsSync.setDefaultResultOrder('ipv4first');
@@ -168,16 +169,121 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
+const LOCAL_ACCESS_TOKEN = (process.env.XEMVAULT_LOCAL_TOKEN || '').trim();
+const EXPECTED_LOOPBACK_HOST = `127.0.0.1:${PORT}`;
+
+function safeTokenEqual(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getEffectiveHost(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-host'];
+  if (!DESKTOP_MODE && typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().toLowerCase();
+  }
+  return String(req.headers.host || '').trim().toLowerCase();
+}
+
+function isSameOriginHeader(originHeader: string, expectedHost: string): boolean {
+  try {
+    const parsed = new URL(originHeader);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    // 1) Baseline security headers
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
-    res.setHeader('Content-Security-Policy', "object-src 'none'; base-uri 'self'; form-action 'self'");
+    const csp = DESKTOP_MODE
+      ? "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+      : "object-src 'none'; base-uri 'self'; form-action 'self'";
+    res.setHeader('Content-Security-Policy', csp);
+
+    // 2) DNS-rebinding & loopback host guard on desktop fixed port (127.0.0.1:47891)
+    if (DESKTOP_MODE) {
+      const host = String(req.headers.host || '').trim().toLowerCase();
+      if (host !== EXPECTED_LOOPBACK_HOST) {
+        res.status(403).json({ error: 'Host lokal tidak diizinkan.' });
+        return;
+      }
+    }
+
     next();
   });
+
+  // 3) Lightweight in-memory rate limiter for /api/* routes
+  const apiHits = new Map<string, { count: number; resetMs: number }>();
+  const sensitiveHits = new Map<string, { count: number; resetMs: number }>();
+  const checkRate = (bucket: Map<string, { count: number; resetMs: number }>, key: string, max: number, windowMs: number) => {
+    const now = Date.now();
+    const cur = bucket.get(key);
+    if (!cur || now >= cur.resetMs) {
+      bucket.set(key, { count: 1, resetMs: now + windowMs });
+      if (bucket.size > 500) {
+        for (const [k, v] of bucket) {
+          if (now >= v.resetMs) bucket.delete(k);
+        }
+      }
+      return true;
+    }
+    cur.count += 1;
+    return cur.count <= max;
+  };
+
+  // 4) Strict Origin, Sec-Fetch-Site, and Electron session-token guard on all /api/* routes
+  app.use('/api', (req, res, next) => {
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      res.status(403).json({ error: 'Permintaan lintas situs ke API lokal ditolak.' });
+      return;
+    }
+
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.trim()) {
+      const expectedHost = getEffectiveHost(req);
+      if (!expectedHost || !isSameOriginHeader(originHeader.trim(), expectedHost)) {
+        res.status(403).json({ error: 'Origin permintaan tidak cocok dengan server.' });
+        return;
+      }
+    }
+
+    // In Electron desktop mode, require the ephemeral per-launch token injected by main.cjs
+    if (DESKTOP_MODE && LOCAL_ACCESS_TOKEN) {
+      const providedToken = String(req.headers['x-xemvault-token'] || '').trim();
+      if (!safeTokenEqual(providedToken, LOCAL_ACCESS_TOKEN)) {
+        res.status(403).json({ error: 'Akses API lokal memerlukan sesi resmi XemVault.' });
+        return;
+      }
+    }
+
+    const clientKey = req.socket.remoteAddress || 'local';
+    if (!checkRate(apiHits, clientKey, 240, 60_000)) {
+      res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi sebentar.' });
+      return;
+    }
+    if (req.path.startsWith('/exchange/') || req.path.startsWith('/contact/')) {
+      if (!checkRate(sensitiveHits, clientKey, 60, 60_000)) {
+        res.status(429).json({ error: 'Batas permintaan tercapai. Tunggu beberapa detik.' });
+        return;
+      }
+    }
+
+    next();
+  });
+
   app.use(express.json({ limit: '512kb' }));
 
   // 1) Live Market Price & World FX Rates
@@ -371,7 +477,20 @@ async function startServer() {
     }
   });
 
-  // 3) Auto-Discover Live NEM Nodes (nodewatch.symbol.tools / nemscan.io)
+  // 3) Auto-Discover Live NEM Nodes from https://soeb168.github.io/ScanXemVault/
+  const SCANXEMVAULT_URL = 'https://soeb168.github.io/ScanXemVault/';
+  const SCANXEMVAULT_FALLBACK_NODES: Array<{ url: string; name: string }> = [
+    { url: 'https://nem09.symbol-node.com:7891', name: 'nem09.symbol-node.com (SSL)' },
+    { url: 'https://nem08.symbol-node.com:7891', name: 'nem08.symbol-node.com (SSL)' },
+    { url: 'https://nem10.symbol-node.com:7891', name: 'nem10.symbol-node.com (SSL)' },
+    { url: 'https://sakia.nis1.harvestasya.com:7891', name: 'sakia.nis1.harvestasya.com (SSL)' },
+    { url: 'https://sika.dusanjp.com:7891', name: 'sika.dusanjp.com (SSL)' },
+    { url: 'https://siobeef.tsvr.net:7891', name: 'siobeef.tsvr.net (SSL)' },
+    { url: 'https://sn7.dusanjp.com:7891', name: 'sn7.dusanjp.com (SSL)' },
+    { url: 'https://symbol.from.nagoya:7891', name: 'symbol.from.nagoya (SSL)' },
+    { url: 'https://symbolism.from.nagoya:7891', name: 'symbolism.from.nagoya (SSL)' },
+  ];
+
   app.get('/api/nodes/discover', async (req, res) => {
     const network = String(req.query.network || 'MAINNET').toUpperCase() === 'TESTNET' ? 'TESTNET' : 'MAINNET';
     const discovered = new Map<
@@ -379,61 +498,122 @@ async function startServer() {
       { url: string; name: string; region: string; network: string; isTls: boolean; source: string }
     >();
 
-    if (network === 'MAINNET') {
+    const addNode = (rawUrl: string, name: string, region: string) => {
+      if (discovered.size >= 30) return;
       try {
-        const resp = await fetchWithTimeout(
-          'https://nodewatch.symbol.tools/api/nem/nodes',
-          { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.4.0' } },
-          6500,
+        const valid = validateNodeUrl(rawUrl);
+        if (discovered.has(valid)) return;
+        const parsed = new URL(valid);
+        const isTls = valid.startsWith('https://');
+        discovered.set(valid, {
+          url: valid,
+          name: (name || parsed.hostname).slice(0, 36),
+          region,
+          network,
+          isTls,
+          source: 'scanxemvault',
+        });
+      } catch {
+        // Skip invalid or blocked node URL
+      }
+    };
+
+    if (network === 'MAINNET') {
+      const scanSeeds: string[] = [];
+
+      // Step 1: Parse live HTTPS NIS1 node URLs published on https://soeb168.github.io/ScanXemVault/
+      try {
+        const pageResp = await fetchWithTimeout(
+          SCANXEMVAULT_URL,
+          { headers: { Accept: 'text/html', 'User-Agent': 'XemVault-Web/1.4.0' }, redirect: 'manual' },
+          5500,
         );
-        if (resp.ok) {
-          const items = (await resp.json()) as Array<{ endpoint?: string; name?: string; height?: number }>;
-          const sorted = [...items].sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
-          for (const entry of sorted) {
-            if (discovered.size >= 24) break;
-            if (!entry.endpoint) continue;
-            try {
-              const valid = validateNodeUrl(entry.endpoint);
-              const parsed = new URL(valid);
-              const host = parsed.hostname;
-              const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
-              const displayName = (entry.name || host).slice(0, 32);
-              const isTls = valid.startsWith('https://');
-              if (!isTls && !isIp) {
-                const tlsUrl = `https://${host}:7891`;
-                if (!discovered.has(tlsUrl)) {
-                  discovered.set(tlsUrl, {
-                    url: tlsUrl,
-                    name: `${displayName.slice(0, 26)} (SSL)`,
-                    region: 'nemscan.io • TLS',
-                    network,
-                    isTls: true,
-                    source: 'nodewatch',
-                  });
+        if (pageResp.ok) {
+          const html = await readTextLimited(pageResp, 200_000);
+          const directMatches = html.match(/https:\/\/[a-zA-Z0-9.-]+:7891/g) || [];
+          for (const m of directMatches) {
+            if (!scanSeeds.includes(m)) scanSeeds.push(m);
+          }
+
+          // Inspect same-origin module script referenced by ScanXemVault index.html
+          const scriptMatch = html.match(/<script[^>]+src=["'](\.?\/?assets\/[a-zA-Z0-9._-]+\.js)["']/i);
+          if (scriptMatch?.[1]) {
+            const scriptUrl = new URL(scriptMatch[1], SCANXEMVAULT_URL);
+            if (scriptUrl.origin === 'https://soeb168.github.io' && scriptUrl.pathname.startsWith('/ScanXemVault/')) {
+              const jsResp = await fetchWithTimeout(
+                scriptUrl.toString(),
+                { headers: { Accept: 'application/javascript,text/javascript,*/*', 'User-Agent': 'XemVault-Web/1.4.0' }, redirect: 'manual' },
+                6000,
+              );
+              if (jsResp.ok) {
+                const jsText = await readTextLimited(jsResp, 1_500_000);
+                const jsMatches = jsText.match(/https?:\/\/[a-zA-Z0-9.-]+:789[01]/g) || [];
+                for (const m of jsMatches) {
+                  if (!scanSeeds.includes(m)) scanSeeds.push(m);
                 }
               }
-              if (!discovered.has(valid)) {
-                discovered.set(valid, {
-                  url: valid,
-                  name: displayName,
-                  region: 'nemscan.io • Live',
-                  network,
-                  isTls,
-                  source: 'nodewatch',
-                });
-              }
-            } catch {
-              // Skip invalid URL
             }
           }
         }
       } catch {
-        // Ignore upstream error
+        // Fallback to verified ScanXemVault seeds below
+      }
+
+      for (const sUrl of scanSeeds) {
+        try {
+          const host = new URL(sUrl).hostname;
+          const isTls = sUrl.startsWith('https://');
+          addNode(sUrl, isTls ? `${host} (SSL)` : host, isTls ? 'ScanXemVault • TLS' : 'ScanXemVault • Live');
+        } catch {
+          // ignore
+        }
+      }
+
+      for (const fb of SCANXEMVAULT_FALLBACK_NODES) {
+        addNode(fb.url, fb.name, 'ScanXemVault • TLS');
+      }
+
+      // Step 2: Query reachable P2P peers from ScanXemVault's primary HTTPS seed
+      const peerSeedUrls = Array.from(discovered.keys()).filter((u) => u.startsWith('https://')).slice(0, 2);
+      for (const seed of peerSeedUrls) {
+        try {
+          const parsedSeed = new URL(seed);
+          await assertPublicDnsHost(parsedSeed.hostname);
+          const peerResp = await fetchWithTimeout(
+            `${seed}/node/peer-list/reachable`,
+            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.4.0' }, redirect: 'manual' },
+            4500,
+          );
+          if (!peerResp.ok) continue;
+          const peerJson = (await readTextLimited(peerResp, 600_000)) || '{}';
+          const parsedPeers = JSON.parse(peerJson) as {
+            data?: Array<{
+              endpoint?: { host?: string; port?: number; protocol?: string };
+              identity?: { name?: string };
+            }>;
+          };
+          for (const peer of parsedPeers.data || []) {
+            if (discovered.size >= 30) break;
+            const host = String(peer.endpoint?.host || '').trim().toLowerCase();
+            const port = Number(peer.endpoint?.port || 0);
+            if (!host || !/^[a-z0-9.-]+$/.test(host) || (port !== 7890 && port !== 7891)) continue;
+            const proto = peer.endpoint?.protocol === 'https' || port === 7891 ? 'https' : 'http';
+            const peerName = String(peer.identity?.name || host).trim();
+            addNode(
+              `${proto}://${host}:${port}`,
+              proto === 'https' ? `${peerName.slice(0, 26)} (SSL)` : peerName.slice(0, 30),
+              proto === 'https' ? 'ScanXemVault • P2P TLS' : 'ScanXemVault • P2P',
+            );
+          }
+          break;
+        } catch {
+          // try next seed
+        }
       }
     }
 
     const list = Array.from(discovered.values()).sort((a, b) => Number(b.isTls) - Number(a.isTls));
-    res.json({ nodes: list });
+    res.json({ source: SCANXEMVAULT_URL, nodes: list });
   });
 
   // 3b) Symbol (XYM) Beta: Live Market Rates, Nodes & Account Sync

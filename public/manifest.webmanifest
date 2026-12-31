@@ -1,0 +1,29 @@
+{
+  "name": "XemVault — NEM (XEM) Wallet",
+  "short_name": "XemVault",
+  "description": "Wallet NEM (XEM) NIS1 non-custodial dengan enkripsi AES-256-GCM, perlindungan pasca-kuantum, dan data node ScanXemVault.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0F17",
+  "theme_color": "#0B0F17",
+  "icons": [
+    {
+      "src": "/assets/xem_vault_icon_192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/xem_vault_icon_256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/xem_vault_icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

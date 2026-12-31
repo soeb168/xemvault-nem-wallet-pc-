@@ -20,7 +20,9 @@ import {
   ExternalLink,
   Monitor,
   HardDrive,
+  Volume2,
 } from 'lucide-react';
+import { TxSoundNotifier } from '../core/audio/txSoundNotifier.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { APP_VERSION, type LayoutWidth, type ThemeMode } from '../core/types.ts';
 import { WorldCatalog } from '../core/i18n/worldCatalog.ts';
@@ -401,6 +403,58 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         </VaultCard>
 
         <VaultCard>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Volume2 className="w-5 h-5 text-nem-teal shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-vault-text">Suara Notifikasi Koin (Masuk / Keluar)</p>
+                  <p className="text-xs text-vault-text-secondary">
+                    Bunyi berbeda saat menerima atau mengirim koin XEM
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updatePrefs({ txNotificationSoundEnabled: !preferences.txNotificationSoundEnabled })
+                }
+                className="text-nem-teal cursor-pointer shrink-0"
+                aria-label="Toggle notification sound"
+              >
+                {preferences.txNotificationSoundEnabled ? (
+                  <ToggleRight className="w-8 h-8" />
+                ) : (
+                  <ToggleLeft className="w-8 h-8 text-vault-text-tertiary" />
+                )}
+              </button>
+            </div>
+            <div className="flex items-center gap-2 pt-2 border-t border-vault-border">
+              <button
+                type="button"
+                onClick={() => {
+                  TxSoundNotifier.playCoinIn();
+                  emitToast('Tes suara Koin Masuk (+XEM)');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-nem-teal-dark border border-nem-teal/40 text-nem-teal text-xs font-semibold hover:opacity-90 cursor-pointer"
+              >
+                Tes Suara Masuk
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  TxSoundNotifier.playCoinOut();
+                  emitToast('Tes suara Koin Keluar (-XEM)');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-nem-gold-dark border border-nem-gold/40 text-nem-gold text-xs font-semibold hover:opacity-90 cursor-pointer"
+              >
+                Tes Suara Keluar
+              </button>
+            </div>
+          </div>
+        </VaultCard>
+
+        <VaultCard>
           <div className="space-y-2.5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
@@ -622,6 +676,21 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
             <div className="p-3 rounded-xl bg-vault-error-bg text-vault-error text-xs">{lockError}</div>
           )}
 
+          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-vault-card border border-vault-border cursor-pointer">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-vault-text">Kunci otomatis saat pindah tab</p>
+              <p className="text-[11px] text-vault-text-secondary">
+                Jika aktif, dompet mengunci setelah 30 detik di latar belakang. Nonaktif mencegah keluar tiba-tiba.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={preferences.autoLockOnBackground}
+              onChange={(e) => updatePrefs({ autoLockOnBackground: e.target.checked })}
+              className="accent-nem-teal w-4 h-4 shrink-0"
+            />
+          </label>
+
           <div className="flex items-center justify-between gap-2 pt-2">
             {preferences.walletLockEnabled ? (
               <button
@@ -719,7 +788,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
       <ModalSheet open={modal === 'about'} title="Tentang XemVault" onClose={() => setModal(null)}>
         <div className="space-y-3 text-xs text-vault-text-secondary leading-relaxed">
           <div className="flex items-center gap-3 p-3 rounded-xl bg-vault-card border border-vault-border">
-            <img src="/assets/img_xem_balance_logo.png" alt="NEM" className="w-10 h-10 object-contain" />
+            <img src="/assets/xem_vault_icon_256.png" alt="XemVault" className="w-12 h-12 rounded-xl object-contain" />
             <div>
               <p className="text-sm font-bold text-vault-text">XemVault Web v{APP_VERSION}</p>
               <p className="text-[11px] text-nem-teal">NEM (XEM) NIS1 Non-Custodial Wallet</p>

@@ -255,8 +255,9 @@ export const NemNisClient = {
 
   async discoverNodes(network: 'MAINNET' | 'TESTNET') {
     const resp = await fetch(`/api/nodes/discover?network=${network}`);
-    if (!resp.ok) throw new Error('Gagal memuat daftar node dari nemscan.io');
+    if (!resp.ok) throw new Error('Gagal memuat daftar node dari ScanXemVault');
     const data = (await resp.json()) as {
+      source?: string;
       nodes: Array<{ url: string; name: string; region: string; network: 'MAINNET' | 'TESTNET'; isTls: boolean; source: string }>;
     };
     return data.nodes || [];

@@ -28,6 +28,7 @@ import { WalletSecurityAuditor } from '../security/walletSecurityAuditor.ts';
 import { WalletLockManager } from '../security/walletLockManager.ts';
 import { NemNisClient } from '../network/nemNisClient.ts';
 import { checkLatestGithubRelease, fetchLiveMarketPrices } from '../network/marketAndUtils.ts';
+import { TxSoundNotifier, bindAudioAutoUnlock } from '../audio/txSoundNotifier.ts';
 
 const STORAGE_KEY = 'xemvault_state_v1';
 
@@ -66,7 +67,7 @@ const DEFAULT_PREFS: VaultPreferences = {
   lockPatternHash: '',
   lockPatternSalt: '',
   lockBiometricEnabled: false,
-  autoLockOnBackground: true,
+  autoLockOnBackground: false,
   cachedXemUsdPrice: 0,
   cachedXemChange24h: 0,
   cachedFxRatesJson: '',
@@ -127,7 +128,10 @@ function buildDefaultState(): PersistedState {
 
 function parsePersistedJson(rawJson: string): PersistedState {
   const parsed = JSON.parse(rawJson) as Partial<PersistedState>;
-  const nodes = parsed.nodes?.length ? parsed.nodes : buildSeedNodes();
+  const existingNodes = parsed.nodes?.length ? parsed.nodes : [];
+  const existingUrls = new Set(existingNodes.map((n) => n.url));
+  const mergedSeeds = buildSeedNodes().filter((s) => !existingUrls.has(s.url));
+  const nodes = existingNodes.length ? [...existingNodes, ...mergedSeeds] : buildSeedNodes();
   return {
     preferences: { ...DEFAULT_PREFS, ...(parsed.preferences || {}) },
     nodes,
@@ -203,7 +207,7 @@ interface VaultContextValue {
 
   // Actions
   scanNodesAndSync: (silent?: boolean) => Promise<void>;
-  discoverNodesFromNemScan: () => Promise<void>;
+  discoverNodesFromScanXemVault: () => Promise<void>;
   refreshMarketPrices: (silent?: boolean) => Promise<void>;
   selectNetwork: (network: NemNetworkId) => void;
   toggleAutoNode: (enabled: boolean) => void;
@@ -292,6 +296,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const toastTimerRef = useRef<number | null>(null);
   const writeSeqRef = useRef(0);
   const skipNextPersistRef = useRef(false);
+  const integrityBlockedRef = useRef(false);
+  const seenTxHashesRef = useRef<Map<string, Set<string>>>(new Map());
+
+  // Bind Web Audio auto-unlock once on user interaction
+  useEffect(() => {
+    bindAudioAutoUnlock();
+  }, []);
 
   // Hydrate & decrypt sealed local vault storage once on boot
   useEffect(() => {
@@ -300,6 +311,19 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const result = await loadPersistedStateAsync();
       if (cancelled) return;
       skipNextPersistRef.current = true;
+      // Never allow background sync/market writes to overwrite a sealed wallet envelope that failed decryption
+      integrityBlockedRef.current = Boolean(result.integrityError);
+      // Pre-seed seen tx hashes from cached history so boot never replays old transaction sounds
+      const seedMap = new Map<string, Set<string>>();
+      for (const tx of result.state.transactions) {
+        let set = seedMap.get(tx.walletAddress);
+        if (!set) {
+          set = new Set<string>();
+          seedMap.set(tx.walletAddress, set);
+        }
+        set.add(tx.txHash);
+      }
+      seenTxHashesRef.current = seedMap;
       setState(result.state);
       setStorageIntegrityWarning(result.integrityError);
       setStorageEncrypted(!result.integrityError);
@@ -331,6 +355,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Persist every state change as an authenticated AES-256-GCM encrypted envelope
   useEffect(() => {
     if (!isHydrated) return;
+    if (integrityBlockedRef.current) return;
     if (skipNextPersistRef.current) {
       skipNextPersistRef.current = false;
       return;
@@ -501,6 +526,39 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         syncedFromNodeUrl: nodeUrl,
       }));
 
+      // Detect genuinely new incoming/outgoing transactions for sound & toast alerts
+      const prevSeen = seenTxHashesRef.current.get(wallet.address);
+      const isFirstSyncForWallet = !prevSeen || prevSeen.size === 0;
+      const nextSeen = new Set<string>(prevSeen || []);
+      const newlyIn: TransactionEntity[] = [];
+      const newlyOut: TransactionEntity[] = [];
+
+      for (const tx of mappedTxs) {
+        if (!nextSeen.has(tx.txHash)) {
+          if (!isFirstSyncForWallet) {
+            if (tx.direction === 'IN') newlyIn.push(tx);
+            else if (tx.direction === 'OUT') newlyOut.push(tx);
+          }
+          nextSeen.add(tx.txHash);
+        }
+      }
+      seenTxHashesRef.current.set(wallet.address, nextSeen);
+
+      if (!isFirstSyncForWallet && (newlyIn.length > 0 || newlyOut.length > 0)) {
+        const prefs = stateRef.current.preferences;
+        if (prefs.txNotificationsEnabled) {
+          if (newlyIn.length > 0) {
+            if (prefs.txNotificationSoundEnabled) TxSoundNotifier.playCoinIn();
+            const totalIn = newlyIn.reduce((acc, t) => acc + t.amountMicro, 0);
+            emitToast(`Koin Masuk: +${NemAddressValidator.formatMicroXem(totalIn, 4)} XEM`);
+          } else if (newlyOut.length > 0) {
+            if (prefs.txNotificationSoundEnabled) TxSoundNotifier.playCoinOut();
+            const totalOut = newlyOut.reduce((acc, t) => acc + t.amountMicro, 0);
+            emitToast(`Koin Keluar: -${NemAddressValidator.formatMicroXem(totalOut, 4)} XEM`);
+          }
+        }
+      }
+
       setState((prev) => {
         const otherTxs = prev.transactions.filter((t) => t.walletAddress !== wallet.address);
         const otherHarv = prev.harvests.filter((h) => h.walletAddress !== wallet.address);
@@ -514,7 +572,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {
       // swallow per-wallet sync failure gracefully
     }
-  }, []);
+  }, [emitToast]);
 
   const scanNodesAndSync = useCallback(
     async (silent = false) => {
@@ -578,13 +636,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [emitToast, syncWalletFromNode],
   );
 
-  const discoverNodesFromNemScan = useCallback(async () => {
+  const discoverNodesFromScanXemVault = useCallback(async () => {
     const net = stateRef.current.preferences.selectedNetwork;
-    setSyncStatus({ kind: 'scanning', label: 'Mencari node live dari nemscan.io…' });
+    setSyncStatus({ kind: 'scanning', label: 'Mencari node live dari ScanXemVault…' });
     try {
       const found = await NemNisClient.discoverNodes(net);
       if (!found.length) {
-        emitToast('Belum ada node baru ditemukan dari nemscan.io.');
+        emitToast('Belum ada node baru ditemukan dari ScanXemVault.');
         setSyncStatus({ kind: 'idle' });
         return;
       }
@@ -609,10 +667,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }));
         return { ...prev, nodes: [...prev.nodes, ...additions] };
       });
-      emitToast(`${found.length} node diperiksa dari nemscan.io`);
+      emitToast(`${found.length} node diperiksa dari ScanXemVault`);
       await scanNodesAndSync(true);
     } catch (err) {
-      emitToast(err instanceof Error ? err.message : 'Gagal mencari node');
+      emitToast(err instanceof Error ? err.message : 'Gagal mencari node dari ScanXemVault');
       setSyncStatus({ kind: 'idle' });
     }
   }, [emitToast, scanNodesAndSync]);
@@ -837,7 +895,19 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return { ok: false, message: res.message || 'Transaksi ditolak node.' };
         }
         const txHash = res.transactionHash?.data || '';
-        emitToast('Transaksi berhasil dikirim ke jaringan NEM!');
+        if (txHash) {
+          let seen = seenTxHashesRef.current.get(activeWallet.address);
+          if (!seen) {
+            seen = new Set<string>();
+            seenTxHashesRef.current.set(activeWallet.address, seen);
+          }
+          seen.add(txHash);
+        }
+        const prefs = stateRef.current.preferences;
+        if (prefs.txNotificationsEnabled && prefs.txNotificationSoundEnabled) {
+          TxSoundNotifier.playCoinOut();
+        }
+        emitToast(`Koin Keluar: -${params.amountXemStr} XEM berhasil dikirim!`);
         void syncWalletFromNode(node.url, activeWallet);
         return { ok: true, message: 'Transaksi berhasil disiarkan!', txHash };
       } catch (err) {
@@ -889,9 +959,22 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         const res = await NemNisClient.announceTransaction(node.url, dataHex, signatureHex);
         if (res.code !== 1) return { ok: false, message: res.message || 'Broadcast ditolak node.' };
-        emitToast('Signed TX berhasil disiarkan ke node!');
+        const txHash = res.transactionHash?.data || '';
+        if (txHash && activeWallet) {
+          let seen = seenTxHashesRef.current.get(activeWallet.address);
+          if (!seen) {
+            seen = new Set<string>();
+            seenTxHashesRef.current.set(activeWallet.address, seen);
+          }
+          seen.add(txHash);
+        }
+        const prefs = stateRef.current.preferences;
+        if (prefs.txNotificationsEnabled && prefs.txNotificationSoundEnabled) {
+          TxSoundNotifier.playCoinOut();
+        }
+        emitToast('Signed TX (Koin Keluar) berhasil disiarkan ke node!');
         if (activeWallet) void syncWalletFromNode(node.url, activeWallet);
-        return { ok: true, message: 'Berhasil disiarkan!', txHash: res.transactionHash?.data || '' };
+        return { ok: true, message: 'Berhasil disiarkan!', txHash };
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : 'Gagal broadcast.' };
       } finally {
@@ -1152,6 +1235,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     await KeystoreVault.resetKeystore();
     await KeystoreVault.init();
+    integrityBlockedRef.current = false;
+    seenTxHashesRef.current.clear();
     setState(buildDefaultState());
     setStorageIntegrityWarning(null);
     setStorageEncrypted(true);
@@ -1171,6 +1256,23 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       void checkForAppUpdate(true);
     }
   }, [isHydrated, checkForAppUpdate, refreshMarketPrices, runDeepSecurityAudit, scanNodesAndSync]);
+
+  // Periodic background wallet sync for live incoming/outgoing coin sound notifications
+  useEffect(() => {
+    if (!isHydrated) return;
+    const intervalSec = Math.max(30, Math.min(3600, state.preferences.syncIntervalSeconds || 60));
+    const timer = window.setInterval(() => {
+      const current = stateRef.current;
+      const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
+      const node =
+        current.nodes.find((n) => n.url === current.preferences.activeNodeUrl && n.online) ||
+        current.nodes.find((n) => n.network === current.preferences.selectedNetwork && n.online);
+      if (wallet && node) {
+        void syncWalletFromNode(node.url, wallet);
+      }
+    }, intervalSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode]);
 
   const value: VaultContextValue = {
     preferences: state.preferences,
@@ -1199,7 +1301,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     dismissToast,
     wipeAllLocalData,
     scanNodesAndSync,
-    discoverNodesFromNemScan,
+    discoverNodesFromScanXemVault,
     refreshMarketPrices,
     selectNetwork,
     toggleAutoNode,

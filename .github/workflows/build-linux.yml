@@ -50,7 +50,7 @@ jobs:
       - name: Prepare 256x256 Linux app icon
         run: |
           mkdir -p build-assets
-          node -e "import('sharp').then(({ default: sharp }) => sharp('public/assets/img_xem_balance_logo.png').resize(256, 256).png().toFile('build-assets/icon-256.png'))"
+          node -e "import('sharp').then(({ default: sharp }) => sharp('public/assets/xem_vault_icon.png').resize(256, 256).png().toFile('build-assets/icon-256.png'))"
 
       - name: Package Linux AppImage & DEB
         run: npx electron-builder --linux --x64 --config electron-builder.json --publish never

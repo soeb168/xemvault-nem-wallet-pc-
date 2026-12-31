@@ -114,8 +114,8 @@ export const WalletLockGate: React.FC<{
     <div className="min-h-screen bg-vault-bg flex items-center justify-center p-4">
       <div className="w-full max-w-sm bg-vault-surface border border-vault-border rounded-3xl p-6 space-y-6 shadow-2xl">
         <div className="text-center space-y-2">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-nem-teal-dark border border-nem-teal/30 flex items-center justify-center">
-            <img src="/assets/img_xem_balance_logo.png" alt="XemVault" className="w-10 h-10 object-contain" />
+          <div className="w-20 h-20 mx-auto rounded-2xl bg-nem-teal-dark/50 border border-nem-teal/30 flex items-center justify-center overflow-hidden">
+            <img src="/assets/xem_vault_icon_256.png" alt="XemVault" className="w-18 h-18 object-contain" />
           </div>
           <h1 className="text-xl font-bold text-vault-text">XemVault Terkunci</h1>
           <p className="text-xs text-vault-text-secondary">

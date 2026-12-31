@@ -233,7 +233,8 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
   const sealedCount = keyWallets.filter((w) => w.pqProtected).length;
 
   const score = auditReport?.score ?? 0;
-  const scoreColor = score >= 80 ? 'text-nem-teal' : score >= 50 ? 'text-nem-amber' : 'text-vault-error';
+  const isAuditSafe = !auditReport || auditReport.failCount === 0;
+  const scoreColor = isAuditSafe ? 'text-nem-teal' : 'text-vault-error';
 
   return (
     <div className="space-y-5">
@@ -265,30 +266,55 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
         </div>
       </div>
 
-      {/* Score Overview */}
-      <VaultCard>
-        <div className="flex items-center justify-between gap-4 flex-wrap">
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-vault-text-secondary">Skor Keamanan Sistem</p>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-4xl font-extrabold tabular-nums ${scoreColor}`}>{score}</span>
-              <span className="text-sm text-vault-text-tertiary">/ 100</span>
+      {/* Score Overview — Large static safe emblem */}
+      <VaultCard className={isAuditSafe ? 'border-nem-teal/40' : 'border-vault-error/40'}>
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-5 py-2">
+          <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
+            <div
+              className={`w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center shrink-0 border-2 ${
+                isAuditSafe
+                  ? 'bg-nem-teal-dark border-nem-teal/50 text-nem-teal shadow-lg shadow-nem-teal/15'
+                  : 'bg-vault-error-bg border-vault-error/50 text-vault-error'
+              }`}
+            >
+              {isAuditSafe ? (
+                <ShieldCheck className="w-16 h-16 sm:w-20 sm:h-20 stroke-[1.75]" />
+              ) : (
+                <ShieldAlert className="w-16 h-16 sm:w-20 sm:h-20 stroke-[1.75]" />
+              )}
             </div>
-            {auditReport && (
-              <p className="text-xs text-vault-text-secondary">
-                {auditReport.passCount} lolos • {auditReport.warnCount} peringatan • {auditReport.failCount} gagal
+            <div className="space-y-1.5">
+              <p
+                className={`text-sm font-extrabold uppercase tracking-wider ${
+                  isAuditSafe ? 'text-nem-teal' : 'text-vault-error'
+                }`}
+              >
+                {auditReport
+                  ? isAuditSafe
+                    ? 'AMAN & TERLINDUNGI'
+                    : 'PERLU PEMERIKSAAN'
+                  : 'MEMERIKSA SISTEM…'}
               </p>
-            )}
+              <div className="flex items-baseline justify-center sm:justify-start gap-2">
+                <span className={`text-4xl font-extrabold tabular-nums ${scoreColor}`}>
+                  {auditReport ? score : '—'}
+                </span>
+                <span className="text-sm text-vault-text-tertiary">/ 100</span>
+              </div>
+              {auditReport && (
+                <p className="text-xs text-vault-text-secondary">
+                  {auditReport.passCount} lolos • {auditReport.warnCount} saran • {auditReport.failCount} gagal
+                </p>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {score >= 80 ? (
-              <ShieldCheck className="w-12 h-12 text-nem-teal" />
-            ) : score >= 50 ? (
-              <AlertTriangle className="w-12 h-12 text-nem-amber" />
-            ) : (
-              <ShieldAlert className="w-12 h-12 text-vault-error" />
-            )}
+          <div className="flex items-center gap-2 shrink-0">
+            <img
+              src="/assets/xem_vault_icon_256.png"
+              alt="XemVault"
+              className="w-14 h-14 rounded-2xl object-contain border border-vault-border"
+            />
           </div>
         </div>
       </VaultCard>
@@ -308,7 +334,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
           <button
             type="button"
             onClick={() => setDonateOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-nem-gold-dark border border-nem-amber/40 text-nem-amber text-xs font-semibold hover:opacity-90 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-nem-gold-dark border border-nem-gold/40 text-nem-gold text-xs font-semibold hover:opacity-90 cursor-pointer shrink-0"
           >
             <Coffee className="w-3.5 h-3.5" />
             <span>Traktir Kopi</span>
@@ -395,7 +421,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
           const isPass = chk.severity === 'PASS';
           const isWarn = chk.severity === 'WARN';
           const Icon = isPass ? CheckCircle2 : isWarn ? AlertTriangle : XCircle;
-          const color = isPass ? 'text-nem-teal' : isWarn ? 'text-nem-amber' : 'text-vault-error';
+          const color = isPass ? 'text-nem-teal' : isWarn ? 'text-nem-gold' : 'text-vault-error';
 
           return (
             <VaultCard key={chk.id}>
@@ -496,16 +522,16 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-vault-warning-bg border border-nem-amber/30 space-y-2">
+            <div className="p-3 rounded-xl bg-nem-gold-dark/50 border border-nem-gold/30 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-nem-amber flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-nem-gold flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5" />
                   Private Key Asli (Rahasia)
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowPrivKey((s) => !s)}
-                  className="text-[11px] underline text-nem-amber cursor-pointer"
+                  className="text-[11px] underline text-nem-gold cursor-pointer"
                 >
                   {showPrivKey ? 'Sembunyikan' : 'Tampilkan'}
                 </button>
@@ -637,7 +663,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
                   setWatchOnlyTarget(null);
                   void runDeepSecurityAudit(true);
                 }}
-                className="px-4 py-2 rounded-xl bg-nem-amber text-slate-950 font-semibold text-xs cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-nem-gold text-slate-950 font-semibold text-xs cursor-pointer"
               >
                 Hapus Kunci Privat
               </button>

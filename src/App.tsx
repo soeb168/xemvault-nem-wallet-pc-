@@ -107,19 +107,33 @@ export const App: React.FC = () => {
     }
   }, [preferences.walletLockEnabled, isLocked]);
 
-  // Screen shield blur & optional auto-lock on tab hide/blur
+  // Screen shield blur & optional auto-lock with 30s grace period so brief tab switches or file dialogs don't kick users out
   useEffect(() => {
+    let lockTimer: number | null = null;
+    const clearLockTimer = () => {
+      if (lockTimer !== null) {
+        window.clearTimeout(lockTimer);
+        lockTimer = null;
+      }
+    };
     const onBlur = () => {
       if (preferences.screenShieldEnabled) setIsBlurred(true);
     };
-    const onFocus = () => setIsBlurred(false);
+    const onFocus = () => {
+      clearLockTimer();
+      setIsBlurred(false);
+    };
     const onVisibility = () => {
       if (document.hidden) {
         if (preferences.screenShieldEnabled) setIsBlurred(true);
         if (preferences.walletLockEnabled && preferences.autoLockOnBackground) {
-          setIsLocked(true);
+          clearLockTimer();
+          lockTimer = window.setTimeout(() => {
+            if (document.hidden) setIsLocked(true);
+          }, 30_000);
         }
       } else {
+        clearLockTimer();
         setIsBlurred(false);
       }
     };
@@ -127,6 +141,7 @@ export const App: React.FC = () => {
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      clearLockTimer();
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -144,8 +159,8 @@ export const App: React.FC = () => {
   if (!isHydrated) {
     return (
       <div className="min-h-screen bg-vault-bg text-vault-text flex flex-col items-center justify-center p-6 space-y-3">
-        <div className="w-14 h-14 rounded-2xl bg-nem-teal-dark border border-nem-teal/40 flex items-center justify-center">
-          <ShieldCheck className="w-7 h-7 text-nem-teal animate-pulse" />
+        <div className="w-16 h-16 rounded-2xl bg-nem-teal-dark border border-nem-teal/40 flex items-center justify-center">
+          <img src="/assets/xem_vault_icon_256.png" alt="XemVault" className="w-12 h-12 rounded-xl object-contain" />
         </div>
         <p className="text-sm font-bold text-vault-text">Membuka Brankas Terenkripsi…</p>
         <p className="text-xs text-vault-text-secondary text-center max-w-xs">
@@ -280,8 +295,8 @@ export const App: React.FC = () => {
         } flex-col ${isMediumLayout ? 'w-52' : 'w-60'} shrink-0 bg-vault-surface border-r border-vault-border p-3.5 sticky top-0 h-screen overflow-y-auto`}
       >
         <div className="flex items-center gap-3 px-2 py-2 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-nem-teal-dark border border-nem-teal/30 flex items-center justify-center shrink-0">
-            <img src="/assets/img_xem_balance_logo.png" alt="XemVault" className="w-6 h-6 object-contain animate-[spin_10s_linear_infinite]" />
+          <div className="w-10 h-10 rounded-xl bg-nem-teal-dark/60 border border-nem-teal/30 flex items-center justify-center shrink-0 overflow-hidden">
+            <img src="/assets/xem_vault_icon_256.png" alt="XemVault" className="w-9 h-9 object-contain" />
           </div>
           <div className="min-w-0">
             <p className="text-base font-extrabold tracking-tight text-vault-text leading-tight">XemVault</p>

@@ -34,17 +34,17 @@ export const NodesScreen: React.FC = () => {
     <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
       <SectionHeader
         title="Node NIS1"
-        subtitle="Seleksi otomatis node aktif tercepat dengan prioritas HTTPS/TLS"
+        subtitle="Sumber node: ScanXemVault (https://soeb168.github.io/ScanXemVault/)"
         trailing={
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void v.discoverNodesFromNemScan()}
+              onClick={() => void v.discoverNodesFromScanXemVault()}
               disabled={isScanning}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-nem-cyan-dark text-nem-cyan text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <Radar className="w-4 h-4" />
-              <span>nemscan.io</span>
+              <span>ScanXemVault</span>
             </button>
             <button
               type="button"
@@ -69,6 +69,14 @@ export const NodesScreen: React.FC = () => {
               {Math.max(0, ...v.networkNodes.map((n) => n.blockHeight)).toLocaleString()}
             </div>
             <div className="text-sm font-bold text-vault-text mt-0.5">{v.activeNode?.name || 'Belum ada node aktif'}</div>
+            <a
+              href="https://soeb168.github.io/ScanXemVault/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-block text-[11px] text-nem-cyan hover:underline mt-0.5"
+            >
+              Sumber: soeb168.github.io/ScanXemVault ↗
+            </a>
           </div>
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-vault-text cursor-pointer bg-vault-surface/90 px-3 py-1.5 rounded-xl border border-vault-border">
             <input

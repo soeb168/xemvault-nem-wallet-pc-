@@ -53,7 +53,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path build-assets | Out-Null
           Add-Type -AssemblyName System.Drawing
-          $src = [System.Drawing.Image]::FromFile((Resolve-Path "public/assets/img_xem_balance_logo.png"))
+          $src = [System.Drawing.Image]::FromFile((Resolve-Path "public/assets/xem_vault_icon.png"))
           $bmp = New-Object System.Drawing.Bitmap 256, 256
           $g = [System.Drawing.Graphics]::FromImage($bmp)
           $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic

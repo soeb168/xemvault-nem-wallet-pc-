@@ -346,7 +346,7 @@ export const XymWalletScreen: React.FC<{
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-11 h-11 rounded-2xl bg-nem-teal-dark border border-nem-teal/40 flex items-center justify-center shrink-0">
-                <Coins className="w-6 h-6 text-nem-teal animate-[spin_14s_linear_infinite]" />
+                <Coins className="w-6 h-6 text-nem-teal" />
               </div>
               <div className="min-w-0">
                 <div className="text-sm font-bold text-vault-text truncate">{activeWallet.label}</div>

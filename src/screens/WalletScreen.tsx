@@ -87,9 +87,9 @@ export const WalletScreen: React.FC<{
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
-            src="/assets/ic_nem_notif_logo.png"
+            src="/assets/xem_vault_icon_256.png"
             alt="XemVault"
-            className="w-8 h-8 rounded-lg object-contain shrink-0 animate-[spin_10s_linear_infinite]"
+            className="w-9 h-9 rounded-xl object-contain shrink-0"
           />
           <div className="min-w-0">
             <h1 className="text-lg font-bold text-vault-text leading-tight truncate">XemVault</h1>
@@ -195,7 +195,7 @@ export const WalletScreen: React.FC<{
           <div className="relative space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-10 h-10 object-contain shrink-0 animate-[spin_12s_linear_infinite]" />
+                <img src="/assets/xem_vault_icon_256.png" alt="XemVault" className="w-12 h-12 rounded-xl object-contain shrink-0" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm font-semibold text-vault-text truncate">{wallet.label}</span>
@@ -254,7 +254,7 @@ export const WalletScreen: React.FC<{
             className="absolute inset-0 w-full h-full object-cover opacity-15 pointer-events-none"
           />
           <div className="relative space-y-3">
-            <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-14 h-14 mx-auto object-contain animate-[spin_12s_linear_infinite]" />
+            <img src="/assets/xem_vault_icon_256.png" alt="XemVault" className="w-20 h-20 mx-auto rounded-2xl object-contain" />
             <h2 className="text-xl font-bold text-vault-text">Selamat Datang di XemVault</h2>
             <p className="text-xs text-vault-text-secondary max-w-md mx-auto">
               Buat wallet NEM (XEM) baru dengan frasa kata 24-kata tahan kuantum atau pulihkan dari frasa/JSON wallet Anda.
