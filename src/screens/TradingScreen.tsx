@@ -1,5 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Key, Globe, AlertTriangle, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  RefreshCw,
+  Key,
+  Globe,
+  AlertTriangle,
+  Trash2,
+  BarChart2,
+  Layers,
+  TrendingUp,
+  Clock,
+  Activity,
+} from 'lucide-react';
 import type {
   ExchangeBalance,
   ExchangeId,
@@ -12,13 +23,28 @@ import {
   EXCHANGE_META,
   EXCHANGE_ORDER,
   ExchangeTradingClient,
-  type ExchangeTradeLimits,
+  formatMarketNumber,
+  formatMarketPrice,
+  formatMarketQty,
   normalizeOrderDecimal,
+  type CandleInterval,
+  type ExchangeCandle,
+  type ExchangeTrade,
+  type ExchangeTradeLimits,
 } from '../core/network/exchangeTradingClient.ts';
 import { KeystoreVault } from '../core/security/keystoreVault.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { getLocalizedStrings } from '../core/i18n/localizedStrings.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
+
+type ChartMode = 'DEPTH' | 'CANDLE' | 'LINE';
+
+const INTERVAL_OPTIONS: Array<{ id: CandleInterval; label: string }> = [
+  { id: '15m', label: '15m' },
+  { id: '1h', label: '1j' },
+  { id: '4h', label: '4j' },
+  { id: '1d', label: '1h' },
+];
 
 function getCredFields(exchange: ExchangeId): {
   keyField: keyof VaultPreferences;
@@ -40,6 +66,528 @@ function getCredFields(exchange: ExchangeId): {
   }
 }
 
+function formatTradeTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '--:--:--';
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function formatCandleAxisTime(ms: number, interval: CandleInterval): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms);
+  if (interval === '1d') {
+    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function sanitizeCredInput(raw: string): string {
+  return raw.replace(/[\r\n\t\s]+/g, '').trim();
+}
+
+interface DepthPoint {
+  price: number;
+  cumQty: number;
+  cumQuote: number;
+  side: 'BID' | 'ASK';
+}
+
+const DepthChartSvg: React.FC<{
+  orderBook: ExchangeOrderBook;
+  priceScale?: number;
+  base: string;
+  quote: string;
+}> = ({ orderBook, priceScale, base, quote }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const computed = useMemo(() => {
+    const bidsRaw = orderBook.bids
+      .map((b) => ({ price: Number(b.price), qty: Number(b.quantity) }))
+      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0)
+      .sort((a, b) => b.price - a.price)
+      .slice(0, 20);
+
+    const asksRaw = orderBook.asks
+      .map((a) => ({ price: Number(a.price), qty: Number(a.quantity) }))
+      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0)
+      .sort((a, b) => a.price - b.price)
+      .slice(0, 20);
+
+    if (bidsRaw.length === 0 && asksRaw.length === 0) return null;
+
+    let cumBidQty = 0;
+    let cumBidQuote = 0;
+    const bidPoints: DepthPoint[] = bidsRaw.map((b) => {
+      cumBidQty += b.qty;
+      cumBidQuote += b.price * b.qty;
+      return { price: b.price, cumQty: cumBidQty, cumQuote: cumBidQuote, side: 'BID' };
+    });
+    bidPoints.reverse(); // ascending price from left to center
+
+    let cumAskQty = 0;
+    let cumAskQuote = 0;
+    const askPoints: DepthPoint[] = asksRaw.map((a) => {
+      cumAskQty += a.qty;
+      cumAskQuote += a.price * a.qty;
+      return { price: a.price, cumQty: cumAskQty, cumQuote: cumAskQuote, side: 'ASK' };
+    });
+
+    const allPoints = [...bidPoints, ...askPoints];
+    const minPrice = allPoints[0].price;
+    const maxPrice = allPoints[allPoints.length - 1].price;
+    const bestBid = bidsRaw[0]?.price ?? minPrice;
+    const bestAsk = asksRaw[0]?.price ?? maxPrice;
+    const midPrice = (bestBid + bestAsk) / 2;
+    const spread = Math.max(0, bestAsk - bestBid);
+    const spreadPct = midPrice > 0 ? (spread / midPrice) * 100 : 0;
+    const maxCum = Math.max(cumBidQty, cumAskQty, 1e-9);
+
+    return {
+      bidPoints,
+      askPoints,
+      allPoints,
+      minPrice,
+      maxPrice,
+      midPrice,
+      spread,
+      spreadPct,
+      maxCum,
+      totalBidQty: cumBidQty,
+      totalAskQty: cumAskQty,
+    };
+  }, [orderBook]);
+
+  if (!computed) {
+    return (
+      <div className="h-[240px] flex flex-col items-center justify-center text-xs text-vault-text-tertiary gap-1">
+        <Layers className="w-5 h-5 opacity-60" />
+        <span>Data kedalaman order book belum tersedia untuk pasangan ini.</span>
+      </div>
+    );
+  }
+
+  const W = 680;
+  const H = 240;
+  const padL = 12;
+  const padR = 58;
+  const padT = 18;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const priceRange = Math.max(computed.maxPrice - computed.minPrice, computed.midPrice * 0.0005, 1e-9);
+
+  const toX = (price: number) => padL + ((price - computed.minPrice) / priceRange) * plotW;
+  const toY = (cum: number) => padT + plotH - (cum / computed.maxCum) * plotH;
+
+  // Build step-area SVG paths matching real exchange depth charts
+  const buildStepPath = (pts: DepthPoint[], side: 'BID' | 'ASK') => {
+    if (pts.length === 0) return { line: '', area: '' };
+    const baselineY = padT + plotH;
+    let line = '';
+    if (side === 'BID') {
+      pts.forEach((p, idx) => {
+        const x = toX(p.price);
+        const y = toY(p.cumQty);
+        if (idx === 0) line += `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+        else {
+          const prevY = toY(pts[idx - 1].cumQty);
+          line += ` L ${x.toFixed(1)} ${prevY.toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)}`;
+        }
+      });
+      const firstX = toX(pts[0].price);
+      const lastX = toX(pts[pts.length - 1].price);
+      const area = `${line} L ${lastX.toFixed(1)} ${baselineY.toFixed(1)} L ${firstX.toFixed(1)} ${baselineY.toFixed(1)} Z`;
+      return { line, area };
+    }
+    pts.forEach((p, idx) => {
+      const x = toX(p.price);
+      const y = toY(p.cumQty);
+      if (idx === 0) line += `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+      else {
+        const prevY = toY(pts[idx - 1].cumQty);
+        line += ` L ${x.toFixed(1)} ${prevY.toFixed(1)} L ${x.toFixed(1)} ${y.toFixed(1)}`;
+      }
+    });
+    const firstX = toX(pts[0].price);
+    const lastX = toX(pts[pts.length - 1].price);
+    const area = `${line} L ${lastX.toFixed(1)} ${baselineY.toFixed(1)} L ${firstX.toFixed(1)} ${baselineY.toFixed(1)} Z`;
+    return { line, area };
+  };
+
+  const bidPath = buildStepPath(computed.bidPoints, 'BID');
+  const askPath = buildStepPath(computed.askPoints, 'ASK');
+  const midX = toX(computed.midPrice);
+  const hovered = hoverIdx !== null ? computed.allPoints[hoverIdx] : null;
+  const bidRatio =
+    computed.totalBidQty + computed.totalAskQty > 0
+      ? (computed.totalBidQty / (computed.totalBidQty + computed.totalAskQty)) * 100
+      : 50;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+        <div className="flex items-center gap-3">
+          <span className="text-nem-teal">
+            Bid Total: {formatMarketQty(computed.totalBidQty)} {base}
+          </span>
+          <span className="text-vault-error">
+            Ask Total: {formatMarketQty(computed.totalAskQty)} {base}
+          </span>
+        </div>
+        <span className="text-vault-text-secondary">
+          Spread: {formatMarketPrice(computed.spread, priceScale)} {quote} ({formatMarketNumber(computed.spreadPct, 2, 2)}%)
+        </span>
+      </div>
+
+      {/* Buy/Sell Depth Ratio Bar */}
+      <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-vault-surface">
+        <div className="bg-nem-teal h-full transition-all" style={{ width: `${bidRatio.toFixed(1)}%` }} />
+        <div className="bg-vault-error h-full flex-1" />
+      </div>
+
+      <div className="relative select-none">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="w-full h-[220px] sm:h-[250px] block"
+          onMouseLeave={() => setHoverIdx(null)}
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const relX = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * W;
+            const targetPrice = computed.minPrice + ((relX - padL) / plotW) * priceRange;
+            let bestI = 0;
+            let bestDist = Infinity;
+            computed.allPoints.forEach((pt, idx) => {
+              const dist = Math.abs(pt.price - targetPrice);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestI = idx;
+              }
+            });
+            setHoverIdx(bestI);
+          }}
+        >
+          <defs>
+            <linearGradient id="depthBidFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#14b8a6" stopOpacity="0.42" />
+              <stop offset="100%" stopColor="#14b8a6" stopOpacity="0.03" />
+            </linearGradient>
+            <linearGradient id="depthAskFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#ef4444" stopOpacity="0.42" />
+              <stop offset="100%" stopColor="#ef4444" stopOpacity="0.03" />
+            </linearGradient>
+          </defs>
+
+          {/* Horizontal Grid */}
+          {[0.25, 0.5, 0.75, 1].map((frac) => {
+            const y = padT + plotH - frac * plotH;
+            return (
+              <g key={frac}>
+                <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="rgba(148,163,184,0.14)" strokeDasharray="3 3" />
+                <text x={W - padR + 6} y={y + 3} fontSize="10" fill="rgba(148,163,184,0.75)" fontFamily="monospace">
+                  {formatMarketQty(computed.maxCum * frac)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Mid-price Vertical Line */}
+          <line
+            x1={midX}
+            x2={midX}
+            y1={padT}
+            y2={padT + plotH}
+            stroke="rgba(56,189,248,0.45)"
+            strokeDasharray="4 3"
+          />
+
+          {/* Bid & Ask Areas */}
+          {bidPath.area && <path d={bidPath.area} fill="url(#depthBidFill)" />}
+          {bidPath.line && <path d={bidPath.line} fill="none" stroke="#14b8a6" strokeWidth="2" />}
+          {askPath.area && <path d={askPath.area} fill="url(#depthAskFill)" />}
+          {askPath.line && <path d={askPath.line} fill="none" stroke="#ef4444" strokeWidth="2" />}
+
+          {/* X Axis Labels */}
+          {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+            const val = computed.minPrice + frac * priceRange;
+            const x = padL + frac * plotW;
+            return (
+              <text
+                key={frac}
+                x={x}
+                y={H - 8}
+                fontSize="10"
+                textAnchor={frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}
+                fill="rgba(148,163,184,0.75)"
+                fontFamily="monospace"
+              >
+                {formatMarketPrice(val, priceScale)}
+              </text>
+            );
+          })}
+
+          {/* Hover Marker */}
+          {hovered && (
+            <g>
+              <line
+                x1={toX(hovered.price)}
+                x2={toX(hovered.price)}
+                y1={padT}
+                y2={padT + plotH}
+                stroke={hovered.side === 'BID' ? '#14b8a6' : '#ef4444'}
+                strokeWidth="1"
+                strokeDasharray="2 2"
+              />
+              <circle
+                cx={toX(hovered.price)}
+                cy={toY(hovered.cumQty)}
+                r="4"
+                fill={hovered.side === 'BID' ? '#14b8a6' : '#ef4444'}
+                stroke="#0b0f14"
+                strokeWidth="1.5"
+              />
+            </g>
+          )}
+        </svg>
+
+        {hovered && (
+          <div className="absolute top-2 left-3 px-2.5 py-1.5 rounded-lg bg-vault-bg/95 border border-vault-border text-[11px] font-mono shadow-lg pointer-events-none space-y-0.5">
+            <div className={hovered.side === 'BID' ? 'text-nem-teal font-bold' : 'text-vault-error font-bold'}>
+              {hovered.side === 'BID' ? 'Order Beli (Bid)' : 'Order Jual (Ask)'}
+            </div>
+            <div className="text-vault-text">
+              Harga: {formatMarketPrice(hovered.price, priceScale)} {quote}
+            </div>
+            <div className="text-vault-text-secondary">
+              Akumulasi: {formatMarketQty(hovered.cumQty)} {base}
+            </div>
+            <div className="text-vault-text-tertiary">
+              Nilai: {formatMarketNumber(hovered.cumQuote, 2, 1)} {quote}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const CandleOrLineChartSvg: React.FC<{
+  candles: ExchangeCandle[];
+  mode: 'CANDLE' | 'LINE';
+  interval: CandleInterval;
+  priceScale?: number;
+  base: string;
+  quote: string;
+  onSwitchDepth: () => void;
+}> = ({ candles, mode, interval, priceScale, base, quote, onSwitchDepth }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (candles.length === 0) {
+    return (
+      <div className="h-[240px] flex flex-col items-center justify-center text-xs text-vault-text-tertiary gap-2 text-center px-4">
+        <BarChart2 className="w-6 h-6 opacity-60" />
+        <p>Riwayat candlestick belum tersedia dari API publik bursa ini.</p>
+        <button
+          type="button"
+          onClick={onSwitchDepth}
+          className="px-3 py-1.5 rounded-lg bg-nem-teal-dark border border-nem-teal/40 text-nem-teal text-xs font-semibold cursor-pointer"
+        >
+          Lihat Grafik Kedalaman
+        </button>
+      </div>
+    );
+  }
+
+  const W = 680;
+  const H = 250;
+  const padL = 8;
+  const padR = 74;
+  const padT = 18;
+  const volH = 42;
+  const padB = 24;
+  const plotW = W - padL - padR;
+  const priceH = H - padT - padB - volH - 6;
+
+  const minLow = Math.min(...candles.map((c) => c.low));
+  const maxHigh = Math.max(...candles.map((c) => c.high));
+  const span = Math.max(maxHigh - minLow, maxHigh * 0.002, 1e-9);
+  const lo = Math.max(0, minLow - span * 0.08);
+  const hi = maxHigh + span * 0.08;
+  const ySpan = Math.max(hi - lo, 1e-9);
+  const maxVol = Math.max(...candles.map((c) => c.volume), 1e-9);
+
+  const stepX = plotW / Math.max(candles.length, 1);
+  const bodyW = Math.max(3, Math.min(11, stepX * 0.62));
+  const toX = (i: number) => padL + i * stepX + stepX / 2;
+  const toY = (p: number) => padT + priceH - ((p - lo) / ySpan) * priceH;
+  const volTop = padT + priceH + 6;
+  const toVolH = (v: number) => (v / maxVol) * volH;
+
+  const lastCandle = candles[candles.length - 1];
+  const firstCandle = candles[0];
+  const trendUp = lastCandle.close >= firstCandle.open;
+  const linePath = candles.map((c, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(c.close).toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L ${toX(candles.length - 1).toFixed(1)} ${(padT + priceH).toFixed(1)} L ${toX(0).toFixed(1)} ${(padT + priceH).toFixed(1)} Z`;
+  const hovered = hoverIdx !== null ? candles[hoverIdx] : null;
+  const lastY = toY(lastCandle.close);
+
+  return (
+    <div className="relative select-none">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-[230px] sm:h-[260px] block"
+        onMouseLeave={() => setHoverIdx(null)}
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * W;
+          const idx = Math.max(0, Math.min(candles.length - 1, Math.floor((relX - padL) / stepX)));
+          setHoverIdx(idx);
+        }}
+      >
+        <defs>
+          <linearGradient id="priceLineFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={trendUp ? '#14b8a6' : '#ef4444'} stopOpacity="0.32" />
+            <stop offset="100%" stopColor={trendUp ? '#14b8a6' : '#ef4444'} stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+
+        {/* Price Grid Lines */}
+        {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+          const p = lo + frac * ySpan;
+          const y = toY(p);
+          return (
+            <g key={frac}>
+              <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="rgba(148,163,184,0.13)" strokeDasharray="3 3" />
+              <text x={W - padR + 5} y={y + 3} fontSize="10" fill="rgba(148,163,184,0.75)" fontFamily="monospace">
+                {formatMarketPrice(p, priceScale)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Candles or Line */}
+        {mode === 'CANDLE' ? (
+          candles.map((c, i) => {
+            const x = toX(i);
+            const up = c.close >= c.open;
+            const color = up ? '#14b8a6' : '#ef4444';
+            const yHigh = toY(c.high);
+            const yLow = toY(c.low);
+            const yOpen = toY(c.open);
+            const yClose = toY(c.close);
+            const top = Math.min(yOpen, yClose);
+            const height = Math.max(1.5, Math.abs(yClose - yOpen));
+            return (
+              <g key={`${c.timeMs}-${i}`}>
+                <line x1={x} x2={x} y1={yHigh} y2={yLow} stroke={color} strokeWidth="1.2" />
+                <rect x={x - bodyW / 2} y={top} width={bodyW} height={height} fill={color} rx="0.8" />
+              </g>
+            );
+          })
+        ) : (
+          <g>
+            <path d={areaPath} fill="url(#priceLineFill)" />
+            <path d={linePath} fill="none" stroke={trendUp ? '#14b8a6' : '#ef4444'} strokeWidth="2" />
+          </g>
+        )}
+
+        {/* Volume Histogram */}
+        {candles.map((c, i) => {
+          const x = toX(i);
+          const up = c.close >= c.open;
+          const vh = Math.max(1, toVolH(c.volume));
+          return (
+            <rect
+              key={`v-${c.timeMs}-${i}`}
+              x={x - bodyW / 2}
+              y={volTop + volH - vh}
+              width={bodyW}
+              height={vh}
+              fill={up ? 'rgba(20,184,166,0.35)' : 'rgba(239,68,68,0.35)'}
+              rx="0.5"
+            />
+          );
+        })}
+
+        {/* Last Price Dashed Line & Tag */}
+        <line
+          x1={padL}
+          x2={W - padR}
+          y1={lastY}
+          y2={lastY}
+          stroke={trendUp ? '#14b8a6' : '#ef4444'}
+          strokeDasharray="4 3"
+          strokeOpacity="0.7"
+        />
+        <rect
+          x={W - padR + 1}
+          y={lastY - 8}
+          width={padR - 4}
+          height={16}
+          rx="3"
+          fill={trendUp ? '#14b8a6' : '#ef4444'}
+        />
+        <text
+          x={W - padR + 5}
+          y={lastY + 3.5}
+          fontSize="9.5"
+          fontWeight="bold"
+          fill="#0b0f14"
+          fontFamily="monospace"
+        >
+          {formatMarketPrice(lastCandle.close, priceScale)}
+        </text>
+
+        {/* Time Axis Labels */}
+        {[0, 0.33, 0.66, 1].map((frac) => {
+          const idx = Math.min(candles.length - 1, Math.round(frac * (candles.length - 1)));
+          const x = toX(idx);
+          return (
+            <text
+              key={frac}
+              x={x}
+              y={H - 6}
+              fontSize="10"
+              textAnchor={frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}
+              fill="rgba(148,163,184,0.75)"
+              fontFamily="monospace"
+            >
+              {formatCandleAxisTime(candles[idx].timeMs, interval)}
+            </text>
+          );
+        })}
+
+        {/* Hover Crosshair */}
+        {hoverIdx !== null && hovered && (
+          <line
+            x1={toX(hoverIdx)}
+            x2={toX(hoverIdx)}
+            y1={padT}
+            y2={volTop + volH}
+            stroke="rgba(56,189,248,0.55)"
+            strokeDasharray="2 2"
+          />
+        )}
+      </svg>
+
+      {hovered && (
+        <div className="absolute top-2 left-3 px-2.5 py-1.5 rounded-lg bg-vault-bg/95 border border-vault-border text-[11px] font-mono shadow-lg pointer-events-none flex flex-wrap gap-x-3 gap-y-0.5">
+          <span className="text-vault-text-tertiary">{formatCandleAxisTime(hovered.timeMs, interval)}</span>
+          <span className="text-vault-text">O: {formatMarketPrice(hovered.open, priceScale)}</span>
+          <span className="text-nem-teal">H: {formatMarketPrice(hovered.high, priceScale)}</span>
+          <span className="text-vault-error">L: {formatMarketPrice(hovered.low, priceScale)}</span>
+          <span className="text-vault-text font-bold">C: {formatMarketPrice(hovered.close, priceScale)}</span>
+          <span className="text-nem-cyan">
+            Vol: {formatMarketQty(hovered.volume)} {base} ({quote})
+          </span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const TradingScreen: React.FC = () => {
   const v = useVault();
   const s = getLocalizedStrings(v.preferences.languageCode);
@@ -48,6 +596,13 @@ export const TradingScreen: React.FC = () => {
   const [symbol, setSymbol] = useState(EXCHANGE_META.POLONIEX.defaultPair);
   const [ticker, setTicker] = useState<ExchangeTicker | null>(null);
   const [orderBook, setOrderBook] = useState<ExchangeOrderBook | null>(null);
+  const [trades, setTrades] = useState<ExchangeTrade[]>([]);
+  const [candles, setCandles] = useState<ExchangeCandle[]>([]);
+  const [chartMode, setChartMode] = useState<ChartMode>('DEPTH');
+  const [interval, setIntervalState] = useState<CandleInterval>('1h');
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [lastUpdatedMs, setLastUpdatedMs] = useState<number>(0);
+
   const [tradeLimits, setTradeLimits] = useState<ExchangeTradeLimits | null>(null);
   const [balances, setBalances] = useState<ExchangeBalance[]>([]);
   const [openOrders, setOpenOrders] = useState<ExchangeOrder[]>([]);
@@ -69,9 +624,12 @@ export const TradingScreen: React.FC = () => {
   const [qtyInput, setQtyInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const marketReqIdRef = useRef(0);
+
   const meta = EXCHANGE_META[exchange];
   const { keyField, secretField } = getCredFields(exchange);
   const isConnected = Boolean(v.preferences[keyField] && v.preferences[secretField]);
+  const [baseAsset, quoteAsset] = symbol.split('_');
 
   const handleSelectExchange = (ex: ExchangeId) => {
     setExchange(ex);
@@ -81,6 +639,8 @@ export const TradingScreen: React.FC = () => {
     }
     setTicker(null);
     setOrderBook(null);
+    setTrades([]);
+    setCandles([]);
     setTradeLimits(null);
     setBalances([]);
     setOpenOrders([]);
@@ -100,35 +660,69 @@ export const TradingScreen: React.FC = () => {
     }
   }, []);
 
-  const refreshMarket = useCallback(async () => {
-    setLoadingMarket(true);
-    setErrorMsg(null);
-    try {
-      const [t, ob, lim] = await Promise.all([
-        ExchangeTradingClient.fetchTicker(exchange, symbol),
-        ExchangeTradingClient.fetchOrderBook(exchange, symbol),
-        ExchangeTradingClient.fetchTradeLimits(exchange, symbol),
-      ]);
-      setTicker(t);
-      setOrderBook(ob);
-      setTradeLimits(lim);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data pasar');
-    } finally {
-      setLoadingMarket(false);
-    }
-  }, [exchange, symbol]);
-
   const loadDecryptedCreds = useCallback(async () => {
     const kEnc = String(v.preferences[keyField] || '');
     const sEnc = String(v.preferences[secretField] || '');
     if (!kEnc || !sEnc) return null;
     try {
-      return { apiKey: await KeystoreVault.decrypt(kEnc), apiSecret: await KeystoreVault.decrypt(sEnc) };
+      return {
+        apiKey: sanitizeCredInput(await KeystoreVault.decrypt(kEnc)),
+        apiSecret: sanitizeCredInput(await KeystoreVault.decrypt(sEnc)),
+      };
     } catch {
       return null;
     }
   }, [keyField, secretField, v.preferences]);
+
+  const refreshMarket = useCallback(
+    async (silent = false) => {
+      const reqId = ++marketReqIdRef.current;
+      if (!silent) {
+        setLoadingMarket(true);
+        setErrorMsg(null);
+      }
+      try {
+        const creds = await loadDecryptedCreds();
+        const [tickerRes, obRes, limRes, tradesRes] = await Promise.allSettled([
+          ExchangeTradingClient.fetchTicker(exchange, symbol, creds),
+          ExchangeTradingClient.fetchOrderBook(exchange, symbol, creds),
+          ExchangeTradingClient.fetchTradeLimits(exchange, symbol),
+          ExchangeTradingClient.fetchRecentTrades(exchange, symbol),
+        ]);
+
+        if (reqId !== marketReqIdRef.current) return;
+
+        const nextTrades = tradesRes.status === 'fulfilled' ? tradesRes.value : [];
+        if (tradesRes.status === 'fulfilled') setTrades(nextTrades);
+        if (tickerRes.status === 'fulfilled') setTicker(tickerRes.value);
+        if (obRes.status === 'fulfilled') setOrderBook(obRes.value);
+        if (limRes.status === 'fulfilled') setTradeLimits(limRes.value);
+
+        const candleData = await ExchangeTradingClient.fetchCandles(exchange, symbol, interval, nextTrades);
+        if (reqId !== marketReqIdRef.current) return;
+        setCandles(candleData);
+
+        if (tickerRes.status === 'rejected' && obRes.status === 'rejected') {
+          const msg =
+            tickerRes.reason instanceof Error ? tickerRes.reason.message : 'Gagal memuat data pasar';
+          setErrorMsg(msg);
+        } else if (tickerRes.status === 'rejected' && !silent) {
+          setErrorMsg(tickerRes.reason instanceof Error ? tickerRes.reason.message : 'Ticker belum tersedia');
+        } else if (obRes.status === 'rejected' && !silent) {
+          setErrorMsg(obRes.reason instanceof Error ? obRes.reason.message : 'Order book belum tersedia');
+        } else {
+          setErrorMsg(null);
+        }
+        setLastUpdatedMs(Date.now());
+      } catch (err) {
+        if (reqId !== marketReqIdRef.current) return;
+        if (!silent) setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data pasar');
+      } finally {
+        if (reqId === marketReqIdRef.current && !silent) setLoadingMarket(false);
+      }
+    },
+    [exchange, interval, loadDecryptedCreds, symbol],
+  );
 
   const refreshAccount = useCallback(async () => {
     const creds = await loadDecryptedCreds();
@@ -150,17 +744,30 @@ export const TradingScreen: React.FC = () => {
   }, [exchange, loadDecryptedCreds, refreshPublicIp, symbol]);
 
   useEffect(() => {
-    void refreshMarket();
+    void refreshMarket(false);
     void refreshPublicIp();
   }, [refreshMarket, refreshPublicIp]);
 
+  // Real-time periodic auto-refresh every 10s
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void refreshMarket(true);
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, refreshMarket]);
+
   const saveApiKeys = async () => {
-    if (apiKeyInput.trim().length < 6 || apiSecretInput.trim().length < 10) {
+    const cleanKey = sanitizeCredInput(apiKeyInput);
+    const cleanSecret = sanitizeCredInput(apiSecretInput);
+    if (cleanKey.length < 6 || cleanSecret.length < 10) {
       v.emitToast('API Key atau Secret terlalu pendek.');
       return;
     }
-    const encK = await KeystoreVault.encrypt(apiKeyInput.trim());
-    const encS = await KeystoreVault.encrypt(apiSecretInput.trim());
+    const encK = await KeystoreVault.encrypt(cleanKey);
+    const encS = await KeystoreVault.encrypt(cleanSecret);
     v.updatePrefs({ [keyField]: encK, [secretField]: encS } as Partial<VaultPreferences>);
     setApiKeyInput('');
     setApiSecretInput('');
@@ -207,13 +814,95 @@ export const TradingScreen: React.FC = () => {
     }
   };
 
+  const orderBookView = useMemo(() => {
+    if (!orderBook) return null;
+    const asksRaw = orderBook.asks
+      .slice(0, 12)
+      .map((a) => ({ price: Number(a.price), qty: Number(a.quantity), rawPrice: a.price }))
+      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0);
+    const bidsRaw = orderBook.bids
+      .slice(0, 12)
+      .map((b) => ({ price: Number(b.price), qty: Number(b.quantity), rawPrice: b.price }))
+      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0);
+
+    let askCum = 0;
+    const asksWithCum = asksRaw.map((a) => {
+      askCum += a.qty;
+      return { ...a, cum: askCum, total: a.price * a.qty };
+    });
+    let bidCum = 0;
+    const bidsWithCum = bidsRaw.map((b) => {
+      bidCum += b.qty;
+      return { ...b, cum: bidCum, total: b.price * b.qty };
+    });
+
+    const maxCum = Math.max(askCum, bidCum, 1e-9);
+    const bestAsk = asksRaw[0]?.price ?? 0;
+    const bestBid = bidsRaw[0]?.price ?? 0;
+    const mid = bestAsk > 0 && bestBid > 0 ? (bestAsk + bestBid) / 2 : bestAsk || bestBid || Number(ticker?.lastPrice || 0);
+    const spread = bestAsk > 0 && bestBid > 0 ? Math.max(0, bestAsk - bestBid) : 0;
+    const spreadPct = mid > 0 ? (spread / mid) * 100 : 0;
+
+    return {
+      asks: asksWithCum.reverse(), // lowest ask right above center spread
+      bids: bidsWithCum,
+      maxCum,
+      mid,
+      spread,
+      spreadPct,
+    };
+  }, [orderBook, ticker?.lastPrice]);
+
+  const applyQuickPercent = (pct: number) => {
+    const quoteBal = Number(balances.find((b) => b.currency.toUpperCase() === quoteAsset)?.available || 0);
+    const baseBal = Number(balances.find((b) => b.currency.toUpperCase() === baseAsset)?.available || 0);
+    const refPrice = Number(normalizeOrderDecimal(priceInput, tradeLimits?.priceScale ?? 6) || ticker?.lastPrice || 0);
+    const isQuoteMarketBuy = meta.marketBuyUsesQuote && orderType === 'MARKET' && orderSide === 'BUY';
+
+    if (orderSide === 'BUY') {
+      if (quoteBal <= 0) {
+        v.emitToast(`Saldo ${quoteAsset} tidak tersedia. Muat saldo akun terlebih dahulu.`);
+        return;
+      }
+      if (isQuoteMarketBuy) {
+        const amt = quoteBal * pct;
+        setQtyInput(formatMarketNumber(amt, tradeLimits?.amountScale ?? 2, 0));
+      } else if (refPrice > 0) {
+        const qty = (quoteBal * pct) / refPrice;
+        setQtyInput(formatMarketNumber(qty, tradeLimits?.quantityScale ?? 4, 0));
+      } else {
+        v.emitToast('Isi harga limit terlebih dahulu untuk menghitung jumlah beli.');
+      }
+    } else {
+      if (baseBal <= 0) {
+        v.emitToast(`Saldo ${baseAsset} tidak tersedia. Muat saldo akun terlebih dahulu.`);
+        return;
+      }
+      const qty = baseBal * pct;
+      setQtyInput(formatMarketNumber(qty, tradeLimits?.quantityScale ?? 4, 0));
+    }
+  };
+
   return (
     <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
       <SectionHeader
         title={s.spotTradingTitle}
-        subtitle="Poloniex · Gate.io · Coincheck · YoBit · Bitbns · Zaif"
+        subtitle="Terminal Pasar Real-Time · Format Desimal 1 000,1"
         trailing={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((prev) => !prev)}
+              className={`px-2.5 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                autoRefresh
+                  ? 'bg-nem-teal-dark border-nem-teal/40 text-nem-teal'
+                  : 'bg-vault-card border-vault-border text-vault-text-secondary'
+              }`}
+              title="Auto-refresh data pasar tiap 10 detik"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{autoRefresh ? 'Live 10d' : 'Manual'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowApiModal(true)}
@@ -229,7 +918,7 @@ export const TradingScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                void refreshMarket();
+                void refreshMarket(false);
                 if (isConnected) void refreshAccount();
               }}
               className="p-2 rounded-xl bg-vault-card border border-vault-border text-nem-cyan hover:bg-vault-elevated cursor-pointer"
@@ -288,75 +977,298 @@ export const TradingScreen: React.FC = () => {
             </button>
           ))}
         </div>
-        <span className="text-[11px] font-mono text-vault-text-tertiary">{meta.subtitle}</span>
+        <div className="flex items-center gap-2 text-[11px] font-mono text-vault-text-tertiary">
+          <span>{meta.subtitle}</span>
+          {lastUpdatedMs > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Clock className="w-3 h-3" />
+              {formatTradeTime(lastUpdatedMs)}
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Public IP Whitelist Box */}
-      <VaultCard className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="p-2 rounded-xl bg-nem-cyan-dark text-nem-cyan shrink-0">
-            <Globe className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-vault-text">Alamat IP Whitelist API</div>
-            <div className="text-xs font-mono text-vault-text-secondary truncate">
-              {publicIpv4 || publicIpv6 || (loadingIp ? 'Mendeteksi IP…' : 'Belum terdeteksi')}
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {(publicIpv4 || publicIpv6) && (
-            <CopyInlineButton value={publicIpv4 || publicIpv6 || ''} label="Salin IP" onCopied={v.emitToast} />
-          )}
-          <button
-            type="button"
-            onClick={() => void refreshPublicIp()}
-            className="p-1.5 rounded-lg bg-vault-elevated border border-vault-border text-vault-text-secondary hover:text-vault-text cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingIp ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </VaultCard>
-
-      {errorMsg && (
-        <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {/* Ticker Card */}
+      {/* Live Market Ticker Header */}
       {ticker && (
-        <VaultCard className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
-            <div className="text-[11px] text-vault-text-tertiary">Harga Terakhir</div>
-            <div className="text-base font-mono font-bold tabular-nums text-vault-text">{ticker.lastPrice}</div>
+        <VaultCard className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-center">
+          <div className="col-span-2 sm:col-span-1">
+            <div className="text-[11px] text-vault-text-tertiary">Harga Terakhir ({quoteAsset})</div>
+            <div
+              className={`text-lg font-mono font-bold tabular-nums ${
+                Number(ticker.changePercent24h) >= 0 ? 'text-nem-teal' : 'text-vault-error'
+              }`}
+            >
+              {formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale)}
+            </div>
           </div>
           <div>
             <div className="text-[11px] text-vault-text-tertiary">Perubahan 24j</div>
             <div
-              className={`text-base font-mono font-bold tabular-nums ${
+              className={`text-sm font-mono font-bold tabular-nums ${
                 Number(ticker.changePercent24h) >= 0 ? 'text-nem-teal' : 'text-vault-error'
               }`}
             >
               {Number(ticker.changePercent24h) >= 0 ? '+' : ''}
-              {ticker.changePercent24h}%
+              {formatMarketNumber(ticker.changePercent24h, 2, 2)}%
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">High / Low 24j</div>
+            <div className="text-[11px] text-vault-text-tertiary">Tertinggi 24j</div>
             <div className="text-xs font-mono tabular-nums text-vault-text">
-              {ticker.high24h} / {ticker.low24h}
+              {formatMarketPrice(ticker.high24h, tradeLimits?.priceScale)}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">Volume</div>
-            <div className="text-xs font-mono tabular-nums text-vault-text truncate">{ticker.quoteVolume24h}</div>
+            <div className="text-[11px] text-vault-text-tertiary">Terendah 24j</div>
+            <div className="text-xs font-mono tabular-nums text-vault-text">
+              {formatMarketPrice(ticker.low24h, tradeLimits?.priceScale)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-vault-text-tertiary">Volume 24j</div>
+            <div className="text-xs font-mono tabular-nums text-vault-text truncate">
+              {formatMarketNumber(ticker.quoteVolume24h, 1, 0)} {quoteAsset}
+            </div>
           </div>
         </VaultCard>
       )}
 
-      {/* Order Ticket & Order Book */}
+      {errorMsg && (
+        <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{errorMsg}</span>
+          </div>
+          {exchange === 'BITBNS' && (
+            <button
+              type="button"
+              onClick={() => setShowApiModal(true)}
+              className="px-2.5 py-1 rounded-lg bg-vault-bg border border-vault-error/40 text-[11px] font-semibold text-vault-text cursor-pointer shrink-0"
+            >
+              Periksa API Bitbns
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main Market Terminal Grid: Charts + Trades (Left) & Order Book (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+        <div className="lg:col-span-8 space-y-3.5">
+          {/* Interactive Chart Card */}
+          <VaultCard className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 p-1 bg-vault-elevated rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setChartMode('DEPTH')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                    chartMode === 'DEPTH'
+                      ? 'bg-nem-teal text-slate-950'
+                      : 'text-vault-text-secondary hover:text-vault-text'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Kedalaman
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('CANDLE')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                    chartMode === 'CANDLE'
+                      ? 'bg-nem-teal text-slate-950'
+                      : 'text-vault-text-secondary hover:text-vault-text'
+                  }`}
+                >
+                  <BarChart2 className="w-3.5 h-3.5" />
+                  Candlestick
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('LINE')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                    chartMode === 'LINE'
+                      ? 'bg-nem-teal text-slate-950'
+                      : 'text-vault-text-secondary hover:text-vault-text'
+                  }`}
+                >
+                  <TrendingUp className="w-3.5 h-3.5" />
+                  Garis
+                </button>
+              </div>
+
+              {chartMode !== 'DEPTH' && (
+                <div className="flex items-center gap-1">
+                  {INTERVAL_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setIntervalState(opt.id)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer ${
+                        interval === opt.id
+                          ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/40'
+                          : 'bg-vault-surface text-vault-text-secondary border-vault-border hover:text-vault-text'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {chartMode === 'DEPTH' ? (
+              orderBook ? (
+                <DepthChartSvg
+                  orderBook={orderBook}
+                  priceScale={tradeLimits?.priceScale}
+                  base={baseAsset}
+                  quote={quoteAsset}
+                />
+              ) : (
+                <div className="h-[240px] flex items-center justify-center text-xs text-vault-text-tertiary">
+                  {loadingMarket ? 'Memuat grafik kedalaman…' : 'Belum ada data order book.'}
+                </div>
+              )
+            ) : (
+              <CandleOrLineChartSvg
+                candles={candles}
+                mode={chartMode}
+                interval={interval}
+                priceScale={tradeLimits?.priceScale}
+                base={baseAsset}
+                quote={quoteAsset}
+                onSwitchDepth={() => setChartMode('DEPTH')}
+              />
+            )}
+          </VaultCard>
+
+          {/* Recent Trades Feed */}
+          <VaultCard className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-vault-text">Transaksi Pasar Terbaru ({symbol})</span>
+              <span className="text-[10px] font-mono text-vault-text-tertiary">{trades.length} transaksi</span>
+            </div>
+            {trades.length > 0 ? (
+              <div className="max-h-56 overflow-y-auto">
+                <div className="grid grid-cols-3 text-[10px] font-mono text-vault-text-tertiary pb-1.5 border-b border-vault-border sticky top-0 bg-vault-card">
+                  <span>Harga ({quoteAsset})</span>
+                  <span className="text-right">Jumlah ({baseAsset})</span>
+                  <span className="text-right">Waktu</span>
+                </div>
+                <div className="divide-y divide-vault-border/40 text-xs font-mono tabular-nums">
+                  {trades.slice(0, 20).map((t) => (
+                    <div key={t.id} className="grid grid-cols-3 py-1 hover:bg-vault-elevated/50">
+                      <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
+                        {formatMarketPrice(t.price, tradeLimits?.priceScale)}
+                      </span>
+                      <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
+                      <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-vault-text-tertiary py-5 text-center">
+                {loadingMarket ? 'Memuat riwayat transaksi…' : 'Belum ada data transaksi terbaru dari API publik.'}
+              </div>
+            )}
+          </VaultCard>
+        </div>
+
+        {/* Order Book Panel (Right Column) */}
+        <VaultCard className="lg:col-span-4 space-y-2 flex flex-col">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-vault-text">Order Book ({symbol})</span>
+            <span className="text-[10px] text-vault-text-tertiary">Klik harga untuk isi limit</span>
+          </div>
+
+          {orderBookView ? (
+            <div className="space-y-1.5 text-[11px] font-mono tabular-nums flex-1">
+              <div className="grid grid-cols-3 text-[10px] text-vault-text-tertiary px-1 pb-1 border-b border-vault-border">
+                <span>Harga</span>
+                <span className="text-right">Jumlah</span>
+                <span className="text-right">Total ({quoteAsset})</span>
+              </div>
+
+              {/* Asks */}
+              <div className="space-y-0.5">
+                {orderBookView.asks.map((a, i) => {
+                  const pct = Math.min(100, (a.cum / orderBookView.maxCum) * 100);
+                  return (
+                    <button
+                      key={`a-${i}`}
+                      type="button"
+                      onClick={() => {
+                        setOrderType('LIMIT');
+                        setPriceInput(formatMarketNumber(a.price, tradeLimits?.priceScale ?? 6, 0));
+                      }}
+                      className="relative w-full grid grid-cols-3 px-1 py-0.5 rounded overflow-hidden hover:ring-1 hover:ring-vault-error/40 cursor-pointer text-left"
+                    >
+                      <span
+                        className="absolute right-0 top-0 bottom-0 bg-vault-error/15 pointer-events-none"
+                        style={{ width: `${pct.toFixed(1)}%` }}
+                      />
+                      <span className="relative text-vault-error font-semibold">
+                        {formatMarketPrice(a.price, tradeLimits?.priceScale)}
+                      </span>
+                      <span className="relative text-right text-vault-text">{formatMarketQty(a.qty)}</span>
+                      <span className="relative text-right text-vault-text-tertiary">
+                        {formatMarketNumber(a.total, 1, 0)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Spread / Mid Price Banner */}
+              <div className="my-1.5 py-2 px-2 rounded-lg bg-vault-surface border border-vault-border flex items-center justify-between">
+                <span className="text-sm font-bold text-vault-text">
+                  {formatMarketPrice(orderBookView.mid, tradeLimits?.priceScale)}
+                </span>
+                <span className="text-[10px] text-vault-text-secondary">
+                  Spread {formatMarketNumber(orderBookView.spreadPct, 2, 2)}%
+                </span>
+              </div>
+
+              {/* Bids */}
+              <div className="space-y-0.5">
+                {orderBookView.bids.map((b, i) => {
+                  const pct = Math.min(100, (b.cum / orderBookView.maxCum) * 100);
+                  return (
+                    <button
+                      key={`b-${i}`}
+                      type="button"
+                      onClick={() => {
+                        setOrderType('LIMIT');
+                        setPriceInput(formatMarketNumber(b.price, tradeLimits?.priceScale ?? 6, 0));
+                      }}
+                      className="relative w-full grid grid-cols-3 px-1 py-0.5 rounded overflow-hidden hover:ring-1 hover:ring-nem-teal/40 cursor-pointer text-left"
+                    >
+                      <span
+                        className="absolute right-0 top-0 bottom-0 bg-nem-teal/15 pointer-events-none"
+                        style={{ width: `${pct.toFixed(1)}%` }}
+                      />
+                      <span className="relative text-nem-teal font-semibold">
+                        {formatMarketPrice(b.price, tradeLimits?.priceScale)}
+                      </span>
+                      <span className="relative text-right text-vault-text">{formatMarketQty(b.qty)}</span>
+                      <span className="relative text-right text-vault-text-tertiary">
+                        {formatMarketNumber(b.total, 1, 0)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="text-xs text-vault-text-tertiary py-12 text-center">
+              {loadingMarket ? 'Memuat order book…' : 'Order book belum tersedia.'}
+            </div>
+          )}
+        </VaultCard>
+      </div>
+
+      {/* Order Ticket & Public IP */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
         <VaultCard className="space-y-3">
           <div className="flex gap-1 p-1 bg-vault-elevated rounded-xl">
@@ -367,7 +1279,7 @@ export const TradingScreen: React.FC = () => {
                 orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary'
               }`}
             >
-              {s.buy}
+              {s.buy} {baseAsset}
             </button>
             <button
               type="button"
@@ -376,25 +1288,27 @@ export const TradingScreen: React.FC = () => {
                 orderSide === 'SELL' ? 'bg-vault-error text-white' : 'text-vault-text-secondary'
               }`}
             >
-              {s.sell}
+              {s.sell} {baseAsset}
             </button>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {(meta.supportsMarketWithoutPrice ? (['LIMIT', 'MARKET'] as const) : (['LIMIT'] as const)).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setOrderType(t)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                  orderType === t ? 'border-nem-cyan text-nem-cyan bg-nem-cyan-dark/40' : 'border-vault-border text-vault-text-secondary'
+                  orderType === t
+                    ? 'border-nem-cyan text-nem-cyan bg-nem-cyan-dark/40'
+                    : 'border-vault-border text-vault-text-secondary'
                 }`}
               >
                 {t}
               </button>
             ))}
             {!meta.supportsMarketWithoutPrice && (
-              <span className="self-center text-[11px] text-vault-text-tertiary">
+              <span className="text-[11px] text-vault-text-tertiary">
                 {meta.label} hanya mendukung Limit Order via REST API
               </span>
             )}
@@ -403,22 +1317,25 @@ export const TradingScreen: React.FC = () => {
           {(orderType === 'LIMIT' || !meta.supportsMarketWithoutPrice) && (
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px] text-vault-text-tertiary">
-                <span>Harga Limit ({symbol.split('_')[1]})</span>
-                <span>Maks. {tradeLimits?.priceScale ?? 6} desimal</span>
+                <span>Harga Limit ({quoteAsset})</span>
+                <span>Contoh: 1 000,1 · Maks. {tradeLimits?.priceScale ?? 6} des.</span>
               </div>
               <input
                 type="text"
                 inputMode="decimal"
                 value={priceInput}
                 onChange={(e) => setPriceInput(e.target.value)}
-                placeholder={ticker ? `Misal: ${ticker.lastPrice}` : `Harga (${symbol.split('_')[1]})`}
+                placeholder={
+                  ticker
+                    ? `Misal: ${formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale)}`
+                    : `Harga (${quoteAsset})`
+                }
                 className="w-full px-3 py-2.5 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
               />
             </div>
           )}
 
           {(() => {
-            const [base, quote] = symbol.split('_');
             const isQuoteMarketBuy = meta.marketBuyUsesQuote && orderType === 'MARKET' && orderSide === 'BUY';
             const scale = isQuoteMarketBuy ? tradeLimits?.amountScale ?? 2 : tradeLimits?.quantityScale ?? 6;
             const minAmt = tradeLimits?.minAmount ?? 0;
@@ -430,11 +1347,11 @@ export const TradingScreen: React.FC = () => {
             return (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-vault-text-tertiary">
-                  <span>{isQuoteMarketBuy ? `Total Beli (${quote})` : `Jumlah (${base})`}</span>
+                  <span>{isQuoteMarketBuy ? `Total Beli (${quoteAsset})` : `Jumlah (${baseAsset})`}</span>
                   <span>
                     {isQuoteMarketBuy
-                      ? `${minAmt > 0 ? `Min. ${minAmt} ${quote} · ` : ''}Maks. ${scale} des.`
-                      : `${minQty > 0 ? `Min. ${minQty} ${base} · ` : ''}Maks. ${scale} des.`}
+                      ? `${minAmt > 0 ? `Min. ${formatMarketNumber(minAmt, 2, 0)} ${quoteAsset} · ` : ''}Maks. ${scale} des.`
+                      : `${minQty > 0 ? `Min. ${formatMarketNumber(minQty, 2, 0)} ${baseAsset} · ` : ''}Maks. ${scale} des.`}
                   </span>
                 </div>
                 <input
@@ -444,22 +1361,39 @@ export const TradingScreen: React.FC = () => {
                   onChange={(e) => setQtyInput(e.target.value)}
                   placeholder={
                     isQuoteMarketBuy
-                      ? `Nominal dalam ${quote}${minAmt > 0 ? ` (misal: ${minAmt})` : ''}`
-                      : `Jumlah (${base})`
+                      ? `Nominal dalam ${quoteAsset}`
+                      : `Jumlah (${baseAsset}), misal: 1 000,1`
                   }
                   className="w-full px-3 py-2.5 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
                 />
+
+                {/* Quick Percent Selector */}
+                <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                  {[0.25, 0.5, 0.75, 1].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => applyQuickPercent(pct)}
+                      className="py-1 rounded-lg bg-vault-elevated border border-vault-border text-[11px] font-mono text-vault-text-secondary hover:text-nem-teal hover:border-nem-teal/40 cursor-pointer"
+                    >
+                      {Math.round(pct * 100)}%
+                    </button>
+                  ))}
+                </div>
+
                 {isQuoteMarketBuy && (
                   <p className="text-[11px] text-nem-gold leading-snug">
-                    {meta.label} Market Buy memakai nominal <strong>{quote}</strong> (bukan {base})
-                    {minAmt > 0 ? `. Minimal ${minAmt} ${quote}.` : '.'}
+                    {meta.label} Market Buy memakai nominal <strong>{quoteAsset}</strong> (bukan {baseAsset})
+                    {minAmt > 0 ? `. Minimal ${formatMarketNumber(minAmt, 2, 0)} ${quoteAsset}.` : '.'}
                   </p>
                 )}
                 {estTotal > 0 && (
                   <p className="text-[11px] font-mono text-vault-text-secondary">
-                    Estimasi total: {estTotal.toFixed(4)} {quote}{' '}
+                    Estimasi total: <strong>{formatMarketNumber(estTotal, 4, 1)} {quoteAsset}</strong>{' '}
                     {minAmt > 0 && estTotal < minAmt && (
-                      <span className="text-vault-error">(di bawah min. {minAmt} {quote})</span>
+                      <span className="text-vault-error">
+                        (di bawah min. {formatMarketNumber(minAmt, 2, 0)} {quoteAsset})
+                      </span>
                     )}
                   </p>
                 )}
@@ -483,105 +1417,121 @@ export const TradingScreen: React.FC = () => {
           </button>
         </VaultCard>
 
-        <VaultCard className="space-y-2">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-vault-text">Order Book ({symbol})</span>
-            <span className="text-[10px] text-vault-text-tertiary">Klik harga untuk isi limit</span>
-          </div>
-          {orderBook ? (
-            <div className="space-y-3 text-xs font-mono tabular-nums">
-              <div className="space-y-1">
-                {orderBook.asks.slice(0, 5).reverse().map((a, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => {
-                      setOrderType('LIMIT');
-                      setPriceInput(a.price);
-                    }}
-                    className="w-full flex justify-between text-vault-error hover:bg-vault-elevated rounded px-1 py-0.5 cursor-pointer"
-                  >
-                    <span>{a.price}</span>
-                    <span className="text-vault-text-secondary">{a.quantity}</span>
-                  </button>
-                ))}
+        <div className="space-y-3.5">
+          {/* Public IP Whitelist Box */}
+          <VaultCard className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2 rounded-xl bg-nem-cyan-dark text-nem-cyan shrink-0">
+                <Globe className="w-4 h-4" />
               </div>
-              <div className="border-t border-vault-border pt-2 space-y-1">
-                {orderBook.bids.slice(0, 5).map((b, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => {
-                      setOrderType('LIMIT');
-                      setPriceInput(b.price);
-                    }}
-                    className="w-full flex justify-between text-nem-teal hover:bg-vault-elevated rounded px-1 py-0.5 cursor-pointer"
-                  >
-                    <span>{b.price}</span>
-                    <span className="text-vault-text-secondary">{b.quantity}</span>
-                  </button>
-                ))}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-vault-text">Alamat IP Whitelist API</div>
+                <div className="text-xs font-mono text-vault-text-secondary truncate">
+                  {publicIpv4 || publicIpv6 || (loadingIp ? 'Mendeteksi IP…' : 'Belum terdeteksi')}
+                </div>
               </div>
             </div>
-          ) : (
-            <div className="text-xs text-vault-text-tertiary py-8 text-center">Memuat order book…</div>
-          )}
-        </VaultCard>
-      </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {(publicIpv4 || publicIpv6) && (
+                <CopyInlineButton value={publicIpv4 || publicIpv6 || ''} label="Salin IP" onCopied={v.emitToast} />
+              )}
+              <button
+                type="button"
+                onClick={() => void refreshPublicIp()}
+                className="p-1.5 rounded-lg bg-vault-elevated border border-vault-border text-vault-text-secondary hover:text-vault-text cursor-pointer"
+                aria-label="Deteksi ulang IP publik"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingIp ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </VaultCard>
 
-      {/* Balances & Open Orders */}
-      {isConnected && (
-        <VaultCard className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="text-sm font-bold text-vault-text">Saldo & Order Terbuka ({meta.label})</div>
-            <button
-              type="button"
-              onClick={() => void refreshAccount()}
-              className="text-xs text-nem-cyan hover:underline cursor-pointer"
-            >
-              {loadingAccount ? 'Memuat…' : 'Muat Saldo'}
-            </button>
-          </div>
-          {balances.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {balances.map((b) => (
-                <div key={b.currency} className="p-2.5 rounded-xl bg-vault-surface border border-vault-border text-xs">
-                  <div className="font-bold text-vault-text">{b.currency}</div>
-                  <div className="font-mono text-nem-teal truncate">{b.available}</div>
+          {/* Balances & Open Orders */}
+          {isConnected ? (
+            <VaultCard className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-bold text-vault-text">Saldo & Order Terbuka ({meta.label})</div>
+                <button
+                  type="button"
+                  onClick={() => void refreshAccount()}
+                  className="text-xs text-nem-cyan hover:underline cursor-pointer"
+                >
+                  {loadingAccount ? 'Memuat…' : 'Muat Saldo'}
+                </button>
+              </div>
+              {balances.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {balances.map((b) => (
+                    <div key={b.currency} className="p-2.5 rounded-xl bg-vault-surface border border-vault-border text-xs">
+                      <div className="font-bold text-vault-text">{b.currency}</div>
+                      <div className="font-mono text-nem-teal truncate">
+                        {formatMarketNumber(b.available, 4, 1)}
+                      </div>
+                      {Number(b.locked) > 0 && (
+                        <div className="text-[10px] font-mono text-vault-text-tertiary truncate">
+                          Terkunci: {formatMarketNumber(b.locked, 4, 1)}
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
-          {openOrders.length > 0 && (
-            <div className="space-y-1.5 pt-2 border-t border-vault-border">
-              {openOrders.map((o) => (
-                <div key={o.orderId} className="flex items-center justify-between text-xs p-2 rounded-lg bg-vault-surface border border-vault-border">
-                  <span className="font-mono text-vault-text">
-                    {o.side} {o.quantity} @ {o.price}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const creds = await loadDecryptedCreds();
-                      if (!creds) return;
-                      try {
-                        await ExchangeTradingClient.cancelOrder(exchange, creds, o.orderId, o.symbol);
-                        v.emitToast('Order dibatalkan');
-                        await refreshAccount();
-                      } catch (err) {
-                        setErrorMsg(err instanceof Error ? err.message : 'Gagal membatalkan order');
-                      }
-                    }}
-                    className="text-vault-error hover:underline cursor-pointer"
-                  >
-                    Batal
-                  </button>
+              ) : (
+                <p className="text-xs text-vault-text-tertiary">
+                  Klik &ldquo;Muat Saldo&rdquo; untuk membaca saldo &amp; order terbuka dari {meta.label}.
+                </p>
+              )}
+              {openOrders.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-vault-border">
+                  {openOrders.map((o) => (
+                    <div
+                      key={o.orderId}
+                      className="flex items-center justify-between text-xs p-2 rounded-lg bg-vault-surface border border-vault-border"
+                    >
+                      <span className="font-mono text-vault-text">
+                        <span className={o.side === 'BUY' ? 'text-nem-teal font-bold' : 'text-vault-error font-bold'}>
+                          {o.side}
+                        </span>{' '}
+                        {formatMarketQty(o.quantity)} @ {formatMarketPrice(o.price, tradeLimits?.priceScale)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const creds = await loadDecryptedCreds();
+                          if (!creds) return;
+                          try {
+                            await ExchangeTradingClient.cancelOrder(exchange, creds, o.orderId, o.symbol);
+                            v.emitToast('Order dibatalkan');
+                            await refreshAccount();
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'Gagal membatalkan order');
+                          }
+                        }}
+                        className="text-vault-error hover:underline cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              )}
+            </VaultCard>
+          ) : (
+            <VaultCard className="space-y-2">
+              <div className="text-sm font-bold text-vault-text">Hubungkan Akun {meta.label}</div>
+              <p className="text-xs text-vault-text-secondary leading-relaxed">
+                {meta.apiHint} Kredensial dienkripsi lokal AES-256-GCM dan tidak pernah disimpan di server luar.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowApiModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-nem-teal text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                Atur API Key {meta.label}
+              </button>
+            </VaultCard>
           )}
-        </VaultCard>
-      )}
+        </div>
+      </div>
 
       <ModalSheet
         open={showApiModal}
@@ -590,6 +1540,14 @@ export const TradingScreen: React.FC = () => {
         onClose={() => setShowApiModal(false)}
       >
         <div className="space-y-3">
+          {exchange === 'BITBNS' && (
+            <div className="p-2.5 rounded-xl bg-nem-gold-dark/60 border border-nem-gold/40 text-[11px] text-vault-text leading-relaxed">
+              <strong>Tips Bitbns (atasi HTTP 403 Invalid API Key):</strong> pastikan API Key &amp; Secret disalin
+              tanpa spasi/baris baru, izin <em>Read / Trade</em> aktif, dan tambahkan IP publik{' '}
+              <span className="font-mono text-nem-cyan">{publicIpv4 || publicIpv6 || 'perangkat Anda'}</span> ke IP
+              Whitelist Bitbns bila diaktifkan.
+            </div>
+          )}
           <input
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}

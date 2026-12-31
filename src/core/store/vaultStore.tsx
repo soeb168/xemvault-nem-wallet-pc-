@@ -1555,6 +1555,17 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [isHydrated, checkForAppUpdate, refreshMarketPrices, runDeepSecurityAudit, scanNodesAndSync]);
 
+  // Periodic background auto-update check (every 30 minutes when enabled)
+  useEffect(() => {
+    if (!isHydrated || !state.preferences.autoCheckUpdatesEnabled) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && stateRef.current.preferences.autoCheckUpdatesEnabled) {
+        void checkForAppUpdate(true);
+      }
+    }, 30 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [isHydrated, state.preferences.autoCheckUpdatesEnabled, checkForAppUpdate]);
+
   // Periodic background wallet & supernode payout auto-sync
   useEffect(() => {
     if (!isHydrated) return;

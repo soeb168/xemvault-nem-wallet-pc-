@@ -22,6 +22,7 @@ const ALLOWED_EXCHANGE_HOSTS = new Set([
   'coincheck.com',
   'yobit.net',
   'api.bitbns.com',
+  'bitbns.com',
   'api.zaif.jp',
 ]);
 const ALLOWED_CONTACT_HOSTS = new Set(['script.google.com', 'script.googleusercontent.com']);
@@ -525,7 +526,7 @@ async function startServer() {
       try {
         const pageResp = await fetchWithTimeout(
           SCANXEMVAULT_URL,
-          { headers: { Accept: 'text/html', 'User-Agent': 'XemVault-Web/1.4.0' }, redirect: 'manual' },
+          { headers: { Accept: 'text/html', 'User-Agent': 'XemVault-Web/1.5.0' }, redirect: 'manual' },
           5500,
         );
         if (pageResp.ok) {
@@ -542,7 +543,7 @@ async function startServer() {
             if (scriptUrl.origin === 'https://soeb168.github.io' && scriptUrl.pathname.startsWith('/ScanXemVault/')) {
               const jsResp = await fetchWithTimeout(
                 scriptUrl.toString(),
-                { headers: { Accept: 'application/javascript,text/javascript,*/*', 'User-Agent': 'XemVault-Web/1.4.0' }, redirect: 'manual' },
+                { headers: { Accept: 'application/javascript,text/javascript,*/*', 'User-Agent': 'XemVault-Web/1.5.0' }, redirect: 'manual' },
                 6000,
               );
               if (jsResp.ok) {
@@ -581,7 +582,7 @@ async function startServer() {
           await assertPublicDnsHost(parsedSeed.hostname);
           const peerResp = await fetchWithTimeout(
             `${seed}/node/peer-list/reachable`,
-            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.4.0' }, redirect: 'manual' },
+            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.5.0' }, redirect: 'manual' },
             4500,
           );
           if (!peerResp.ok) continue;
@@ -684,7 +685,7 @@ async function startServer() {
       const safeHeaders: Record<string, string> = {
         Accept: 'application/json',
         'Accept-Encoding': 'identity',
-        'User-Agent': 'XemVault/1.4.0',
+        'User-Agent': 'XemVault/1.5.0',
         Connection: 'close',
       };
       const allowedHeaderNames = new Set([
@@ -808,10 +809,10 @@ async function startServer() {
   // 6) GitHub Releases Update Checker
   app.get('/api/update/check', async (req, res) => {
     const currentVersion =
-      String(req.query.currentVersion || '1.4.0')
+      String(req.query.currentVersion || '1.5.0')
         .replace(/^v/i, '')
         .replace(/[^0-9A-Za-z._-]/g, '')
-        .slice(0, 32) || '1.4.0';
+        .slice(0, 32) || '1.5.0';
     try {
       const resp = await fetchWithTimeout(
         'https://api.github.com/repos/soeb168/xemvault-nem-wallet-pc-/releases/latest',

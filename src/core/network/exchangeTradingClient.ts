@@ -16,6 +16,67 @@ export interface ExchangeTradeLimits {
   amountScale: number;
 }
 
+export type CandleInterval = '15m' | '1h' | '4h' | '1d';
+
+export interface ExchangeCandle {
+  timeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface ExchangeTrade {
+  id: string;
+  price: number;
+  quantity: number;
+  side: 'BUY' | 'SELL';
+  timeMs: number;
+}
+
+/**
+ * Formats numbers in market style with space thousands separator and comma decimal:
+ * e.g. 1000.1 -> "1 000,1", 12345.678 -> "12 345,68"
+ */
+export function formatMarketNumber(raw: number | string, maxDecimals = 2, minDecimals = 0): string {
+  const num = typeof raw === 'number' ? raw : Number(String(raw).replace(/\s+/g, '').replace(',', '.'));
+  if (!Number.isFinite(num)) return '0';
+  const sign = num < 0 ? '-' : '';
+  const abs = Math.abs(num);
+  const fixed = abs.toFixed(Math.max(0, Math.min(8, maxDecimals)));
+  let [intPart, fracPart = ''] = fixed.split('.');
+  if (fracPart.length > minDecimals) {
+    let trimmed = fracPart.replace(/0+$/, '');
+    if (trimmed.length < minDecimals) {
+      trimmed = fracPart.slice(0, minDecimals);
+    }
+    fracPart = trimmed;
+  }
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return fracPart.length > 0 ? `${sign}${groupedInt},${fracPart}` : `${sign}${groupedInt}`;
+}
+
+export function formatMarketPrice(raw: number | string, priceScale?: number): string {
+  const num = typeof raw === 'number' ? raw : Number(String(raw).replace(/\s+/g, '').replace(',', '.'));
+  if (!Number.isFinite(num) || num === 0) return '0';
+  const abs = Math.abs(num);
+  if (abs < 0.0001) return formatMarketNumber(num, Math.max(priceScale ?? 8, 6), 2);
+  if (abs < 0.01) return formatMarketNumber(num, Math.max(priceScale ?? 6, 5), 2);
+  if (abs < 1) return formatMarketNumber(num, Math.min(priceScale ?? 5, 5), 2);
+  if (abs < 100) return formatMarketNumber(num, Math.min(priceScale ?? 3, 3), 1);
+  return formatMarketNumber(num, Math.min(priceScale ?? 2, 2), 1);
+}
+
+export function formatMarketQty(raw: number | string): string {
+  const num = typeof raw === 'number' ? raw : Number(String(raw).replace(/\s+/g, '').replace(',', '.'));
+  if (!Number.isFinite(num) || num === 0) return '0';
+  const abs = Math.abs(num);
+  if (abs >= 1000) return formatMarketNumber(num, 1, 0);
+  if (abs >= 1) return formatMarketNumber(num, 2, 0);
+  return formatMarketNumber(num, 5, 1);
+}
+
 export interface ExchangeMeta {
   id: ExchangeId;
   label: string;
@@ -434,30 +495,53 @@ async function tapiPost(
   return data || {};
 }
 
+function sanitizeCredValue(raw: string): string {
+  return raw.replace(/[\r\n\t\s]+/g, '').trim();
+}
+
+function buildBitbnsAuthHint(detail: string): string {
+  const lower = detail.toLowerCase();
+  if (lower.includes('invalid api key') || lower.includes('403') || lower.includes('unauth')) {
+    return `${detail} — Pastikan API Key & Secret Bitbns disalin tanpa spasi, izin Read/Trade aktif, tidak diblokir IP Whitelist (cek IP publik di atas), atau buat ulang API Key di Bitbns.`;
+  }
+  return detail;
+}
+
 async function bitbnsSignedPost(
   path: string,
   creds: ExchangeCredentials,
   innerBody: Record<string, unknown> = {},
 ): Promise<Record<string, unknown>> {
+  const apiKey = sanitizeCredValue(creds.apiKey);
+  const apiSecret = sanitizeCredValue(creds.apiSecret);
+  if (!apiKey || !apiSecret) {
+    throw new Error('API Key / Secret Bitbns kosong. Simpan ulang kredensial API Bitbns.');
+  }
   const bodyJson = JSON.stringify(innerBody);
   const payloadObj = {
     timeStamp_nonce: String(Date.now()),
     body: bodyJson,
   };
-  const payloadB64 = toBase64Utf8(JSON.stringify(payloadObj));
-  const signature = await hmacSignHex('SHA-512', creds.apiSecret, payloadB64);
-  const data = (await proxyFetch(
-    `${BASE_URLS.BITBNS}${path}`,
-    'POST',
-    {
-      'X-BITBNS-APIKEY': creds.apiKey,
-      'X-BITBNS-PAYLOAD': payloadB64,
-      'X-BITBNS-SIGNATURE': signature,
-      'Content-Type': 'application/json',
-    },
-    bodyJson,
-  )) as Record<string, unknown>;
-  return data || {};
+  const payloadCompact = JSON.stringify(payloadObj);
+  const payloadB64 = toBase64Utf8(payloadCompact);
+  const signature = await hmacSignHex('SHA-512', apiSecret, payloadB64);
+  try {
+    const data = (await proxyFetch(
+      `${BASE_URLS.BITBNS}${path}`,
+      'POST',
+      {
+        'X-BITBNS-APIKEY': apiKey,
+        'X-BITBNS-PAYLOAD': payloadB64,
+        'X-BITBNS-SIGNATURE': signature,
+        'Content-Type': 'application/json',
+      },
+      bodyJson,
+    )) as Record<string, unknown>;
+    return data || {};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(buildBitbnsAuthHint(msg));
+  }
 }
 
 function normalizePair(raw: string): string {
@@ -486,12 +570,21 @@ async function proxyFetch(url: string, method = 'GET', headers: Record<string, s
           continue;
         }
         let detail = text.slice(0, 180);
-        try {
-          const parsed = JSON.parse(text) as { error?: string; message?: string };
-          if (parsed?.error) detail = parsed.error;
-          else if (parsed?.message) detail = parsed.message;
-        } catch {
-          // keep raw snippet
+        if (/^\s*<!doctype|^\s*<html/i.test(text)) {
+          detail =
+            resp.status === 403
+              ? 'Akses ditolak sementara oleh perlindungan WAF/Cloudflare bursa (coba jaringan lain atau beberapa saat lagi).'
+              : `Respons HTML tidak terduga (HTTP ${resp.status})`;
+        } else {
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string; msg?: string; data?: string };
+            if (typeof parsed?.error === 'string' && parsed.error) detail = parsed.error;
+            else if (typeof parsed?.message === 'string' && parsed.message) detail = parsed.message;
+            else if (typeof parsed?.msg === 'string' && parsed.msg) detail = parsed.msg;
+            else if (typeof parsed?.data === 'string' && parsed.data) detail = parsed.data;
+          } catch {
+            // keep trimmed plain-text snippet
+          }
         }
         throw new Error(`Exchange HTTP ${resp.status}: ${detail}`);
       }
@@ -529,7 +622,11 @@ export const ExchangeTradingClient = {
     return { ipv4: data.ipv4 ?? null, ipv6: data.ipv6 ?? null };
   },
 
-  async fetchTicker(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeTicker> {
+  async fetchTicker(
+    exchange: ExchangeId,
+    rawSymbol: string,
+    creds?: ExchangeCredentials | null,
+  ): Promise<ExchangeTicker> {
     const symbol = normalizePair(rawSymbol);
     const pairLower = symbol.toLowerCase();
     const [base] = symbol.split('_');
@@ -606,18 +703,40 @@ export const ExchangeTradingClient = {
     }
 
     if (exchange === 'BITBNS') {
-      const root = (await proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/tickers`)) as Record<
-        string,
-        Record<string, unknown>
-      >;
-      const obj = root?.[base];
+      const apiKey = creds?.apiKey ? sanitizeCredValue(creds.apiKey) : '';
+      let root: Record<string, Record<string, unknown>> | null = null;
+      if (apiKey) {
+        try {
+          root = (await proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/tickers`, 'GET', {
+            'X-BITBNS-APIKEY': apiKey,
+          })) as Record<string, Record<string, unknown>>;
+        } catch {
+          // Fall back to public keyless ticker feed below
+        }
+      }
+      if (!root) {
+        try {
+          root = (await proxyFetch('https://bitbns.com/order/getTickerWithVolume')) as Record<
+            string,
+            Record<string, unknown>
+          >;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            apiKey
+              ? buildBitbnsAuthHint(msg)
+              : 'Bitbns membutuhkan API Key untuk feed /api/trade/v1/tickers atau akses publik sedang dibatasi. Hubungkan API Key Bitbns Anda.',
+          );
+        }
+      }
+      const obj = root?.[base] || root?.[base.toUpperCase()];
       if (!obj) throw new Error(`Aset ${base} tidak ditemukan di Bitbns`);
       const volObj = obj.volume as { volume?: unknown; max?: unknown; min?: unknown } | undefined;
       return {
         exchange,
         symbol,
         lastPrice: String(obj.last_traded_price ?? '0'),
-        high24h: String(volObj?.max ?? obj.lowest_sell_ask ?? '0'),
+        high24h: String(volObj?.max ?? obj.lowest_sell_ask ?? obj.lowest_sell_bid ?? '0'),
         low24h: String(volObj?.min ?? obj.highest_buy_bid ?? '0'),
         changePercent24h: '0.00',
         quoteVolume24h: String(volObj?.volume ?? '0'),
@@ -700,13 +819,17 @@ export const ExchangeTradingClient = {
     }
   },
 
-  async fetchOrderBook(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeOrderBook> {
+  async fetchOrderBook(
+    exchange: ExchangeId,
+    rawSymbol: string,
+    creds?: ExchangeCredentials | null,
+  ): Promise<ExchangeOrderBook> {
     const symbol = normalizePair(rawSymbol);
     const pairLower = symbol.toLowerCase();
     const [base] = symbol.split('_');
 
     if (exchange === 'POLONIEX') {
-      const obj = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}/orderBook?limit=10`)) as {
+      const obj = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}/orderBook?limit=20`)) as {
         asks?: string[];
         bids?: string[];
       };
@@ -722,7 +845,7 @@ export const ExchangeTradingClient = {
 
     if (exchange === 'GATE_IO') {
       const obj = (await proxyFetch(
-        `${BASE_URLS.GATE_IO}/api/v4/spot/order_book?currency_pair=${symbol}&limit=10`,
+        `${BASE_URLS.GATE_IO}/api/v4/spot/order_book?currency_pair=${symbol}&limit=20`,
       )) as {
         asks?: string[][];
         bids?: string[][];
@@ -739,42 +862,49 @@ export const ExchangeTradingClient = {
         bids?: Array<[string | number, string | number]>;
       };
       return {
-        asks: (obj.asks || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-        bids: (obj.bids || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        asks: (obj.asks || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        bids: (obj.bids || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
       };
     }
 
     if (exchange === 'YOBIT') {
-      const root = (await proxyFetch(`${BASE_URLS.YOBIT}/api/3/depth/${pairLower}?limit=10`)) as Record<
+      const root = (await proxyFetch(`${BASE_URLS.YOBIT}/api/3/depth/${pairLower}?limit=20`)) as Record<
         string,
         { asks?: Array<[number | string, number | string]>; bids?: Array<[number | string, number | string]> }
       >;
       const obj = root?.[pairLower] || {};
       return {
-        asks: (obj.asks || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-        bids: (obj.bids || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        asks: (obj.asks || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        bids: (obj.bids || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
       };
     }
 
     if (exchange === 'BITBNS') {
-      const [sells, buys] = await Promise.all([
-        proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/sell/${base}`) as Promise<{
-          data?: Array<{ rate?: number | string; btc?: number | string }>;
-        }>,
-        proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/buy/${base}`) as Promise<{
-          data?: Array<{ rate?: number | string; btc?: number | string }>;
-        }>,
-      ]);
-      return {
-        asks: (sells?.data || []).slice(0, 10).map((x) => ({
-          price: String(x.rate ?? '0'),
-          quantity: String(x.btc ?? '0'),
-        })),
-        bids: (buys?.data || []).slice(0, 10).map((x) => ({
-          price: String(x.rate ?? '0'),
-          quantity: String(x.btc ?? '0'),
-        })),
-      };
+      const apiKey = creds?.apiKey ? sanitizeCredValue(creds.apiKey) : '';
+      const bitbnsHeaders: Record<string, string> = apiKey ? { 'X-BITBNS-APIKEY': apiKey } : {};
+      try {
+        const [sells, buys] = await Promise.all([
+          proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/sell/${base}`, 'GET', bitbnsHeaders) as Promise<{
+            data?: Array<{ rate?: number | string; btc?: number | string }>;
+          }>,
+          proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/buy/${base}`, 'GET', bitbnsHeaders) as Promise<{
+            data?: Array<{ rate?: number | string; btc?: number | string }>;
+          }>,
+        ]);
+        return {
+          asks: (sells?.data || []).slice(0, 20).map((x) => ({
+            price: String(x.rate ?? '0'),
+            quantity: String(x.btc ?? '0'),
+          })),
+          bids: (buys?.data || []).slice(0, 20).map((x) => ({
+            price: String(x.rate ?? '0'),
+            quantity: String(x.btc ?? '0'),
+          })),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(buildBitbnsAuthHint(msg));
+      }
     }
 
     // ZAIF
@@ -783,9 +913,171 @@ export const ExchangeTradingClient = {
       bids?: Array<[number | string, number | string]>;
     };
     return {
-      asks: (obj.asks || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-      bids: (obj.bids || []).slice(0, 10).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      asks: (obj.asks || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      bids: (obj.bids || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
     };
+  },
+
+  async fetchRecentTrades(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeTrade[]> {
+    const symbol = normalizePair(rawSymbol);
+    const pairLower = symbol.toLowerCase();
+    try {
+      if (exchange === 'POLONIEX') {
+        const list = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}/trades?limit=25`)) as Array<{
+          id?: string;
+          price?: string;
+          quantity?: string;
+          takerSide?: string;
+          ts?: number;
+        }>;
+        return (list || []).map((t, idx) => ({
+          id: String(t.id || idx),
+          price: Number(t.price || 0),
+          quantity: Number(t.quantity || 0),
+          side: String(t.takerSide || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+          timeMs: Number(t.ts || Date.now()),
+        }));
+      }
+      if (exchange === 'GATE_IO') {
+        const list = (await proxyFetch(
+          `${BASE_URLS.GATE_IO}/api/v4/spot/trades?currency_pair=${symbol}&limit=25`,
+        )) as Array<{ id?: string; price?: string; amount?: string; side?: string; create_time?: string }>;
+        return (list || []).map((t, idx) => ({
+          id: String(t.id || idx),
+          price: Number(t.price || 0),
+          quantity: Number(t.amount || 0),
+          side: String(t.side || '').toLowerCase() === 'sell' ? 'SELL' : 'BUY',
+          timeMs: Number(t.create_time || 0) * 1000 || Date.now(),
+        }));
+      }
+      if (exchange === 'COINCHECK') {
+        const res = (await proxyFetch(`${BASE_URLS.COINCHECK}/api/trades?pair=${pairLower}&limit=25`)) as {
+          data?: Array<{ id?: number; rate?: string; amount?: string; order_type?: string; created_at?: string }>;
+        };
+        return (res?.data || []).map((t, idx) => ({
+          id: String(t.id || idx),
+          price: Number(t.rate || 0),
+          quantity: Number(t.amount || 0),
+          side: String(t.order_type || '').toLowerCase() === 'sell' ? 'SELL' : 'BUY',
+          timeMs: t.created_at ? Date.parse(t.created_at) : Date.now(),
+        }));
+      }
+      if (exchange === 'YOBIT') {
+        const root = (await proxyFetch(`${BASE_URLS.YOBIT}/api/3/trades/${pairLower}?limit=25`)) as Record<
+          string,
+          Array<{ tid?: number; price?: number; amount?: number; type?: string; timestamp?: number }>
+        >;
+        return (root?.[pairLower] || []).map((t, idx) => ({
+          id: String(t.tid || idx),
+          price: Number(t.price || 0),
+          quantity: Number(t.amount || 0),
+          side: String(t.type || '').toLowerCase() === 'ask' ? 'SELL' : 'BUY',
+          timeMs: Number(t.timestamp || 0) * 1000 || Date.now(),
+        }));
+      }
+      if (exchange === 'ZAIF') {
+        const list = (await proxyFetch(`${BASE_URLS.ZAIF}/api/1/trades/${pairLower}`)) as Array<{
+          tid?: number;
+          price?: number;
+          amount?: number;
+          trade_type?: string;
+          date?: number;
+        }>;
+        return (list || []).slice(0, 25).map((t, idx) => ({
+          id: String(t.tid || idx),
+          price: Number(t.price || 0),
+          quantity: Number(t.amount || 0),
+          side: String(t.trade_type || '').toLowerCase() === 'ask' ? 'SELL' : 'BUY',
+          timeMs: Number(t.date || 0) * 1000 || Date.now(),
+        }));
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  },
+
+  async fetchCandles(
+    exchange: ExchangeId,
+    rawSymbol: string,
+    interval: CandleInterval = '1h',
+    fallbackTrades: ExchangeTrade[] = [],
+  ): Promise<ExchangeCandle[]> {
+    const symbol = normalizePair(rawSymbol);
+    try {
+      if (exchange === 'POLONIEX') {
+        const map: Record<CandleInterval, string> = {
+          '15m': 'MINUTE_15',
+          '1h': 'HOUR_1',
+          '4h': 'HOUR_4',
+          '1d': 'DAY_1',
+        };
+        const raw = (await proxyFetch(
+          `${BASE_URLS.POLONIEX}/markets/${symbol}/candles?interval=${map[interval]}&limit=48`,
+        )) as Array<Array<string | number>>;
+        return (raw || [])
+          .map((c) => ({
+            low: Number(c[0]),
+            high: Number(c[1]),
+            open: Number(c[2]),
+            close: Number(c[3]),
+            volume: Number(c[5] ?? c[4] ?? 0),
+            timeMs: Number(c[12] ?? c[9] ?? 0),
+          }))
+          .filter((c) => c.timeMs > 0 && Number.isFinite(c.close) && c.close > 0)
+          .sort((a, b) => a.timeMs - b.timeMs);
+      }
+
+      if (exchange === 'GATE_IO') {
+        const raw = (await proxyFetch(
+          `${BASE_URLS.GATE_IO}/api/v4/spot/candlesticks?currency_pair=${symbol}&interval=${interval}&limit=48`,
+        )) as Array<string[]>;
+        return (raw || [])
+          .map((c) => ({
+            timeMs: Number(c[0]) * 1000,
+            volume: Number(c[6] ?? c[1] ?? 0),
+            close: Number(c[2]),
+            high: Number(c[3]),
+            low: Number(c[4]),
+            open: Number(c[5]),
+          }))
+          .filter((c) => c.timeMs > 0 && Number.isFinite(c.close) && c.close > 0)
+          .sort((a, b) => a.timeMs - b.timeMs);
+      }
+
+      // Build real OHLC buckets from actual live exchange trade executions when exchange lacks a kline route
+      if (fallbackTrades.length >= 2) {
+        const sorted = [...fallbackTrades].sort((a, b) => a.timeMs - b.timeMs);
+        const bucketMs =
+          interval === '15m' ? 15 * 60_000 : interval === '4h' ? 4 * 3600_000 : interval === '1d' ? 86400_000 : 3600_000;
+        const map = new Map<number, ExchangeCandle>();
+        for (const t of sorted) {
+          if (!Number.isFinite(t.price) || t.price <= 0) continue;
+          const bucket = Math.floor(t.timeMs / bucketMs) * bucketMs;
+          const cur = map.get(bucket);
+          if (!cur) {
+            map.set(bucket, {
+              timeMs: bucket,
+              open: t.price,
+              high: t.price,
+              low: t.price,
+              close: t.price,
+              volume: t.quantity,
+            });
+          } else {
+            cur.high = Math.max(cur.high, t.price);
+            cur.low = Math.min(cur.low, t.price);
+            cur.close = t.price;
+            cur.volume += t.quantity;
+          }
+        }
+        return Array.from(map.values()).sort((a, b) => a.timeMs - b.timeMs);
+      }
+
+      return [];
+    } catch {
+      return [];
+    }
   },
 
   async fetchBalances(exchange: ExchangeId, creds: ExchangeCredentials): Promise<ExchangeBalance[]> {
@@ -861,15 +1153,18 @@ export const ExchangeTradingClient = {
     // BITBNS
     const res = await bitbnsSignedPost('/api/trade/v1/currentCoinBalance/EVERYTHING', creds, {});
     if (res.status === 0) {
-      throw new Error(String(res.error || res.data || 'Gagal memuat saldo Bitbns'));
+      throw new Error(buildBitbnsAuthHint(String(res.error || res.data || 'Gagal memuat saldo Bitbns')));
     }
     const map = (res.data || {}) as Record<string, unknown>;
     const out: ExchangeBalance[] = [];
     for (const [k, v] of Object.entries(map)) {
-      if (k.startsWith('availableorder')) {
-        const cur = k.replace('availableorder', '').toUpperCase();
+      if (k.toLowerCase().startsWith('availableorder')) {
+        const suffix = k.slice('availableorder'.length);
+        const cur = suffix.toUpperCase();
         const avail = Number(v);
-        const locked = Number(map[`inorder${cur}`] ?? 0);
+        const locked = Number(
+          map[`inorder${suffix}`] ?? map[`inorder${cur.toLowerCase()}`] ?? map[`inorder${cur}`] ?? 0,
+        );
         if (Number.isFinite(avail) && (avail > 0 || locked > 0)) {
           out.push({ currency: cur, available: String(v), locked: String(locked) });
         }

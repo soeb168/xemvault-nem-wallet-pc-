@@ -21,6 +21,7 @@ import {
   Monitor,
   HardDrive,
   Volume2,
+  Download,
 } from 'lucide-react';
 import { TxSoundNotifier } from '../core/audio/txSoundNotifier.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
@@ -502,22 +503,108 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
           </div>
         </VaultCard>
 
-        <VaultCard onClick={() => void checkForAppUpdate(false)}>
-          <div className="flex items-center justify-between gap-3">
+        <VaultCard className="space-y-3">
+          <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <RefreshCw className={`w-5 h-5 text-nem-cyan shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-vault-text">Periksa Update GitHub</p>
-                <p className="text-xs text-vault-text-secondary truncate">
-                  {updateInfo
-                    ? updateInfo.hasUpdate
-                      ? `Tersedia v${updateInfo.latestVersion}`
-                      : `Terbaru (v${updateInfo.latestVersion})`
-                    : updateError || `Versi saat ini v${APP_VERSION}`}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-semibold text-vault-text">Auto-Update Otomatis & Rilis</p>
+                  <span className="px-2 py-0.5 rounded-md bg-nem-teal-dark border border-nem-teal/40 text-[10px] font-mono font-bold text-nem-teal">
+                    v{APP_VERSION}
+                  </span>
+                </div>
+                <p className="text-xs text-vault-text-secondary mt-0.5">
+                  {preferences.autoCheckUpdatesEnabled
+                    ? 'Aktif — memeriksa rilis GitHub otomatis saat dibuka & tiap 30 menit'
+                    : 'Nonaktif — pemeriksaan update hanya dilakukan secara manual'}
                 </p>
               </div>
             </div>
-            <span className="text-xs font-semibold text-nem-teal shrink-0">Cek</span>
+            <button
+              type="button"
+              onClick={() => updatePrefs({ autoCheckUpdatesEnabled: !preferences.autoCheckUpdatesEnabled })}
+              className="text-nem-teal cursor-pointer shrink-0"
+              aria-label="Toggle auto update otomatis"
+            >
+              {preferences.autoCheckUpdatesEnabled ? (
+                <ToggleRight className="w-8 h-8" />
+              ) : (
+                <ToggleLeft className="w-8 h-8 text-vault-text-tertiary" />
+              )}
+            </button>
+          </div>
+
+          <div className="pt-2.5 border-t border-vault-border space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs min-w-0">
+                {updateInfo ? (
+                  <span className={updateInfo.hasUpdate ? 'text-nem-gold font-semibold' : 'text-nem-teal font-semibold'}>
+                    {updateInfo.hasUpdate
+                      ? `Tersedia pembaruan v${updateInfo.latestVersion}`
+                      : `Aplikasi sudah terbaru (v${updateInfo.latestVersion})`}
+                  </span>
+                ) : updateError ? (
+                  <span className="text-vault-error">{updateError}</span>
+                ) : (
+                  <span className="text-vault-text-secondary">Belum diperiksa pada sesi ini</span>
+                )}
+                {updateInfo?.checkedAtMs ? (
+                  <span className="text-[11px] font-mono text-vault-text-tertiary ml-2">
+                    ({new Date(updateInfo.checkedAtMs).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })})
+                  </span>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                disabled={isCheckingUpdate}
+                onClick={() => void checkForAppUpdate(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                {isCheckingUpdate ? 'Memeriksa…' : 'Cek Sekarang'}
+              </button>
+            </div>
+
+            {updateInfo && (
+              <div className="p-2.5 rounded-xl bg-vault-surface border border-vault-border space-y-2">
+                {updateInfo.releaseTitle && (
+                  <p className="text-xs font-bold text-vault-text">{updateInfo.releaseTitle}</p>
+                )}
+                {updateInfo.releaseNotes && (
+                  <p className="text-[11px] text-vault-text-secondary whitespace-pre-line line-clamp-4 leading-relaxed">
+                    {updateInfo.releaseNotes.slice(0, 500)}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {updateInfo.apkDownloadUrl &&
+                    (updateInfo.apkDownloadUrl.startsWith('https://github.com/') ||
+                      updateInfo.apkDownloadUrl.startsWith('https://release-assets.githubusercontent.com/')) && (
+                      <a
+                        href={updateInfo.apkDownloadUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-teal text-slate-950 text-xs font-bold"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Unduh Rilis v{updateInfo.latestVersion}
+                      </a>
+                    )}
+                  {updateInfo.releasePageUrl && updateInfo.releasePageUrl.startsWith('https://github.com/') && (
+                    <a
+                      href={updateInfo.releasePageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vault-elevated border border-vault-border text-nem-cyan text-xs font-semibold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Buka Rilis GitHub
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </VaultCard>
 
@@ -803,7 +890,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
             Kunci privat dienkripsi dengan AES-256-GCM melalui Web Crypto API dan tidak pernah dikirim ke server mana pun.
             Server proxy internal hanya meneruskan permintaan baca/siar ke node NIS1 dan bursa yang diizinkan.
           </p>
-          {updateInfo?.releasePageUrl && (
+          {updateInfo?.releasePageUrl && updateInfo.releasePageUrl.startsWith('https://github.com/') && (
             <a
               href={updateInfo.releasePageUrl}
               target="_blank"
