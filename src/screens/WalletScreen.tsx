@@ -24,6 +24,7 @@ import {
   Dices,
   Coins,
   ArrowRight,
+  QrCode,
 } from 'lucide-react';
 import type { TransactionEntity } from '../core/types.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
@@ -33,6 +34,7 @@ import { getLocalizedStrings } from '../core/i18n/localizedStrings.ts';
 import { priceInCurrency } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, VaultCard } from '../components/Common.tsx';
 import { AddWalletModal } from '../components/AddWalletModal.tsx';
+import { ExportWalletQrModal } from '../components/ExportWalletQrModal.tsx';
 
 export const WalletScreen: React.FC<{
   onNavigateTab: (tab: 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem', transferSub?: number) => void;
@@ -45,6 +47,8 @@ export const WalletScreen: React.FC<{
   const v = useVault();
   const s = getLocalizedStrings(v.preferences.languageCode);
   const [showAddWallet, setShowAddWallet] = useState(false);
+  const [addInitialStep, setAddInitialStep] = useState<'choose' | 'import_qr'>('choose');
+  const [showExportQr, setShowExportQr] = useState(false);
   const [showRename, setShowRename] = useState(false);
   const [renameText, setRenameText] = useState('');
   const [showCurrencies, setShowCurrencies] = useState(false);
@@ -82,7 +86,11 @@ export const WalletScreen: React.FC<{
       {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <img src="/assets/ic_nem_notif_logo.png" alt="XemVault" className="w-8 h-8 rounded-lg object-contain shrink-0" />
+          <img
+            src="/assets/ic_nem_notif_logo.png"
+            alt="XemVault"
+            className="w-8 h-8 rounded-lg object-contain shrink-0 animate-[spin_10s_linear_infinite]"
+          />
           <div className="min-w-0">
             <h1 className="text-lg font-bold text-vault-text leading-tight truncate">XemVault</h1>
             <div className="text-xs text-vault-text-secondary">
@@ -101,7 +109,24 @@ export const WalletScreen: React.FC<{
           </button>
           <button
             type="button"
-            onClick={() => setShowAddWallet(true)}
+            onClick={() => {
+              if (wallet?.hasEncryptedKey && wallet?.encryptedPrivateKey) {
+                setShowExportQr(true);
+              } else {
+                v.emitToast('Buat atau pilih wallet terenkripsi terlebih dahulu untuk membuat barcode QR impor ke HP.');
+              }
+            }}
+            title="Barcode QR untuk Impor Wallet ke HP"
+            className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-nem-teal cursor-pointer"
+          >
+            <QrCode className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddInitialStep('choose');
+              setShowAddWallet(true);
+            }}
             title={s.addWallet}
             className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-nem-teal cursor-pointer"
           >
@@ -170,7 +195,7 @@ export const WalletScreen: React.FC<{
           <div className="relative space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-10 h-10 object-contain shrink-0" />
+                <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-10 h-10 object-contain shrink-0 animate-[spin_12s_linear_infinite]" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm font-semibold text-vault-text truncate">{wallet.label}</span>
@@ -192,7 +217,20 @@ export const WalletScreen: React.FC<{
                   </div>
                 </div>
               </div>
-              <CopyInlineButton value={wallet.address} label={NemAddressValidator.shortenAddress(wallet.address)} onCopied={v.emitToast} />
+              <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
+                {wallet.hasEncryptedKey && wallet.encryptedPrivateKey && (
+                  <button
+                    type="button"
+                    onClick={() => setShowExportQr(true)}
+                    title="Scan barcode ini dari aplikasi HP untuk impor wallet ke HP"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-nem-teal-dark border border-nem-teal/40 text-nem-teal text-xs font-semibold hover:opacity-90 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">QR ke HP</span>
+                  </button>
+                )}
+                <CopyInlineButton value={wallet.address} label={NemAddressValidator.shortenAddress(wallet.address)} onCopied={v.emitToast} />
+              </div>
             </div>
 
             <div>
@@ -216,15 +254,18 @@ export const WalletScreen: React.FC<{
             className="absolute inset-0 w-full h-full object-cover opacity-15 pointer-events-none"
           />
           <div className="relative space-y-3">
-            <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-14 h-14 mx-auto object-contain" />
+            <img src="/assets/img_xem_balance_logo.png" alt="XEM" className="w-14 h-14 mx-auto object-contain animate-[spin_12s_linear_infinite]" />
             <h2 className="text-xl font-bold text-vault-text">Selamat Datang di XemVault</h2>
             <p className="text-xs text-vault-text-secondary max-w-md mx-auto">
-              Buat wallet NEM (XEM) baru dengan frasa kata 24-kata tahan kuantum atau impor QR dari NanoWallet PC Anda.
+              Buat wallet NEM (XEM) baru dengan frasa kata 24-kata tahan kuantum atau pulihkan dari frasa/JSON wallet Anda.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setShowAddWallet(true)}
+                onClick={() => {
+                  setAddInitialStep('choose');
+                  setShowAddWallet(true);
+                }}
                 className="px-5 py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 cursor-pointer"
               >
                 {s.addWallet}
@@ -286,53 +327,76 @@ export const WalletScreen: React.FC<{
       {/* Quick Action Bar */}
       <div className="grid grid-cols-5 gap-2">
         {[
-          { label: s.send, icon: ArrowUpRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark', onClick: () => onNavigateTab('transfer', 0) },
-          { label: s.receive, icon: ArrowDownLeft, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark', onClick: () => onNavigateTab('transfer', 1) },
-          { label: 'Game', icon: Gamepad2, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', onClick: () => onOpenSubScreen('game') },
-          { label: 'Kontak', icon: Users, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', onClick: () => openSaveContact('') },
-          { label: s.sync, icon: RefreshCw, color: 'text-vault-text', bg: 'bg-vault-elevated', onClick: () => void v.scanNodesAndSync(false) },
+          { label: s.send, icon: ArrowUpRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark', primary: true, onClick: () => onNavigateTab('transfer', 0) },
+          { label: s.receive, icon: ArrowDownLeft, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark', primary: true, onClick: () => onNavigateTab('transfer', 1) },
+          { label: 'Game', icon: Gamepad2, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', primary: false, onClick: () => onOpenSubScreen('game') },
+          { label: 'Kontak', icon: Users, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', primary: false, onClick: () => openSaveContact('') },
+          { label: s.sync, icon: RefreshCw, color: 'text-vault-text', bg: 'bg-vault-elevated', primary: false, onClick: () => void v.scanNodesAndSync(false) },
         ].map((item) => (
           <button
             key={item.label}
             type="button"
             onClick={item.onClick}
-            className="flex flex-col items-center gap-1.5 p-2.5 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors cursor-pointer"
+            className={`flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl bg-vault-card border transition-colors cursor-pointer ${
+              item.primary
+                ? 'border-nem-teal/40 hover:bg-vault-elevated'
+                : 'border-vault-border hover:bg-vault-elevated'
+            }`}
           >
-            <div className={`w-9 h-9 rounded-xl ${item.bg} flex items-center justify-center ${item.color}`}>
-              <item.icon className={`w-4 h-4 ${item.label === s.sync && isScanning ? 'animate-spin' : ''}`} />
+            <div
+              className={`rounded-2xl ${item.bg} flex items-center justify-center ${item.color} ${
+                item.primary ? 'w-12 h-12 sm:w-14 sm:h-14' : 'w-9 h-9 rounded-xl'
+              }`}
+            >
+              <item.icon
+                className={`${item.primary ? 'w-7 h-7 sm:w-8 sm:h-8 stroke-[2.5]' : 'w-4 h-4'} ${
+                  item.label === s.sync && isScanning ? 'animate-spin' : ''
+                }`}
+              />
             </div>
-            <span className="text-[11px] font-medium text-vault-text truncate max-w-full">{item.label}</span>
+            <span
+              className={`text-vault-text truncate max-w-full ${
+                item.primary ? 'text-xs font-bold' : 'text-[11px] font-medium'
+              }`}
+            >
+              {item.label}
+            </span>
           </button>
         ))}
       </div>
 
-      {/* Coming Soon Ecosystem Menus */}
+      {/* Ecosystem Menus (Beta & Coming Soon) */}
       <VaultCard className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-vault-text">Menu Ekosistem — Akan Datang</p>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-gold">Segera Hadir</span>
+          <p className="text-xs font-bold text-vault-text">Menu Ekosistem — Beta & Akan Datang</p>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-teal">XYM Beta Aktif</span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {([
-            { id: 'btc-wallet', label: 'Wallet BTC', sub: 'Bitcoin', icon: Bitcoin, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
-            { id: 'xym-wallet', label: 'Wallet XYM', sub: 'Symbol', icon: Coins, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
-            { id: 'swap-xym-xem', label: 'Swap XYM → XEM', sub: 'Satu arah', icon: ArrowRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
-            { id: 'casino', label: 'Kasino XEM', sub: 'Hiburan', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
+            { id: 'xym-wallet', label: 'Wallet XYM', sub: 'Symbol', status: 'BETA', icon: Coins, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
+            { id: 'swap-xym-xem', label: 'Swap XYM → XEM', sub: 'Satu arah', status: 'BETA', icon: ArrowRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
+            { id: 'btc-wallet', label: 'Wallet BTC', sub: 'Bitcoin', status: 'Akan datang', icon: Bitcoin, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
+            { id: 'casino', label: 'Kasino XEM', sub: 'Hiburan', status: 'Akan datang', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
           ] as const).map((item) => {
             const Icon = item.icon;
+            const isBeta = item.status === 'BETA';
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onOpenSubScreen(item.id)}
-                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-vault-surface border border-vault-border hover:border-nem-teal/40 hover:bg-vault-elevated transition-colors text-left cursor-pointer"
+                className={`flex items-center gap-2.5 p-2.5 rounded-xl bg-vault-surface border hover:bg-vault-elevated transition-colors text-left cursor-pointer ${
+                  isBeta ? 'border-nem-teal/40 hover:border-nem-teal' : 'border-vault-border hover:border-nem-gold/40'
+                }`}
               >
                 <div className={`w-8 h-8 rounded-lg ${item.bg} flex items-center justify-center shrink-0 ${item.color}`}>
                   <Icon className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-[11px] font-bold text-vault-text truncate">{item.label}</div>
-                  <div className="text-[10px] text-nem-gold truncate">Akan datang</div>
+                  <div className={`text-[10px] font-semibold truncate ${isBeta ? 'text-nem-teal' : 'text-nem-gold'}`}>
+                    {item.status}
+                  </div>
                 </div>
               </button>
             );
@@ -496,8 +560,15 @@ export const WalletScreen: React.FC<{
       <AddWalletModal
         open={showAddWallet}
         defaultNetwork={v.preferences.selectedNetwork}
+        initialStep={addInitialStep}
         onClose={() => setShowAddWallet(false)}
         onSubmit={v.addWalletWithSecurity}
+        onNotify={v.emitToast}
+      />
+
+      <ExportWalletQrModal
+        wallet={showExportQr ? wallet : null}
+        onClose={() => setShowExportQr(false)}
         onNotify={v.emitToast}
       />
 

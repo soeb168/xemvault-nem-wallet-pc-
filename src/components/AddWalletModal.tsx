@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldPlus,
   RotateCcw,
@@ -7,7 +7,7 @@ import {
   Eye,
   ArrowLeft,
   RefreshCw,
-  Upload,
+  Camera,
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
@@ -16,14 +16,15 @@ import { NemCryptoEngine, type GeneratedNemWallet } from '../core/security/nemCr
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { MnemonicWalletEngine, type MnemonicWalletResult } from '../core/security/mnemonicWalletEngine.ts';
 import { NemQrParser, type ParsedNemQr } from '../core/security/nemQrParser.ts';
-import { decodeQrFromImageFile } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet } from './Common.tsx';
+import { QrCameraScanner } from './QrCameraScanner.tsx';
 
 type Step = 'choose' | 'create_pq' | 'restore_mnemonic' | 'import_qr' | 'decrypt_qr' | 'create_quick' | 'watch_only';
 
 export const AddWalletModal: React.FC<{
   open: boolean;
   defaultNetwork: NemNetworkId;
+  initialStep?: Step;
   onClose: () => void;
   onSubmit: (params: {
     label: string;
@@ -35,8 +36,8 @@ export const AddWalletModal: React.FC<{
     derivationIndex?: number;
   }) => Promise<{ ok: boolean; message: string }>;
   onNotify: (msg: string) => void;
-}> = ({ open, defaultNetwork, onClose, onSubmit, onNotify }) => {
-  const [step, setStep] = useState<Step>('choose');
+}> = ({ open, defaultNetwork, initialStep = 'choose', onClose, onSubmit, onNotify }) => {
+  const [step, setStep] = useState<Step>(initialStep);
   const [network, setNetwork] = useState<NemNetworkId>(defaultNetwork);
   const [label, setLabel] = useState('');
   const [error, setError] = useState('');
@@ -61,6 +62,7 @@ export const AddWalletModal: React.FC<{
 
   // QR import state
   const [qrText, setQrText] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [pendingEncQr, setPendingEncQr] = useState<Extract<ParsedNemQr, { kind: 'encrypted_pc' }> | null>(null);
   const [qrPassword, setQrPassword] = useState('');
 
@@ -75,12 +77,24 @@ export const AddWalletModal: React.FC<{
     setRestorePhrase('');
     setRestorePass('');
     setQrText('');
+    setCameraOpen(false);
     setQrPassword('');
     setPendingEncQr(null);
     setWatchAddr('');
     setPqStep(1);
     setSavedConfirmed(false);
   };
+
+  useEffect(() => {
+    if (open) {
+      setStep(initialStep);
+      setNetwork(defaultNetwork);
+      setError('');
+      setCameraOpen(false);
+    } else {
+      setCameraOpen(false);
+    }
+  }, [open, initialStep, defaultNetwork]);
 
   const handleClose = () => {
     resetAll();
@@ -207,22 +221,6 @@ export const AddWalletModal: React.FC<{
     setStep('decrypt_qr');
   };
 
-  const handleQrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    setBusy(true);
-    try {
-      const decoded = await decodeQrFromImageFile(file);
-      setQrText(decoded);
-      await handleParseQrContent(decoded);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal membaca file QR');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleDecryptPcQr = async () => {
     if (!pendingEncQr) return;
     setError('');
@@ -309,6 +307,7 @@ export const AddWalletModal: React.FC<{
           <button
             type="button"
             onClick={() => {
+              setCameraOpen(false);
               setStep('choose');
               setError('');
             }}
@@ -385,10 +384,10 @@ export const AddWalletModal: React.FC<{
                 <QrCode className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-nem-teal mb-0.5">NanoWallet PC v1/v2/v3</div>
-                <div className="text-sm font-bold text-vault-text">Impor QR / JSON / Private Key PC</div>
+                <div className="text-xs font-semibold text-nem-teal mb-0.5">JSON / Private Key</div>
+                <div className="text-sm font-bold text-vault-text">Impor JSON QR / Private Key</div>
                 <p className="text-xs text-vault-text-secondary mt-0.5">
-                  Unggah gambar QR NanoWallet PC, tempel JSON QR type 3, atau 64-char private key hex
+                  Tempel JSON QR type 3 atau 64-char private key hex (barcode QR utama di PC digunakan untuk scan impor wallet ke HP)
                 </p>
               </div>
             </button>
@@ -609,13 +608,39 @@ export const AddWalletModal: React.FC<{
 
         {step === 'import_qr' && (
           <div className="space-y-4">
-            <div className="text-sm font-bold text-vault-text">Impor QR NanoWallet PC / Private Key</div>
-            <label className="w-full py-6 px-4 rounded-2xl border-2 border-dashed border-vault-border hover:border-nem-teal/60 bg-vault-card flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors">
-              <Upload className="w-6 h-6 text-nem-teal" />
-              <span className="text-xs font-semibold text-vault-text">Unggah Gambar Kode QR (PNG/JPG)</span>
-              <span className="text-[11px] text-vault-text-tertiary">Mendukung v1/v2/v3 & foto layar gelap NanoWallet PC</span>
-              <input type="file" accept="image/*" onChange={handleQrFileUpload} className="hidden" />
-            </label>
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-vault-text">Scan Barcode / Impor JSON Wallet</div>
+              <p className="text-xs text-vault-text-secondary">
+                Catatan: Fitur barcode <strong>QR ke HP</strong> di XemVault PC dibuat khusus untuk{' '}
+                <strong>di-scan oleh aplikasi HP guna mengimpor wallet ke HP</strong>.
+              </p>
+            </div>
+
+            {cameraOpen ? (
+              <QrCameraScanner
+                onScan={(decoded) => {
+                  setCameraOpen(false);
+                  setQrText(decoded);
+                  void handleParseQrContent(decoded);
+                }}
+                onCancel={() => setCameraOpen(false)}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setCameraOpen(true);
+                }}
+                className="w-full py-5 px-4 rounded-2xl border-2 border-nem-teal/50 hover:border-nem-teal bg-nem-teal-dark/50 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <Camera className="w-6 h-6 text-nem-teal" />
+                <span className="text-xs font-bold text-vault-text">Scan Barcode (Kamera)</span>
+                <span className="text-[11px] text-vault-text-secondary text-center">
+                  Arahkan kamera ke barcode wallet
+                </span>
+              </button>
+            )}
 
             <div className="space-y-1.5">
               <label className="text-xs text-vault-text-secondary">Atau tempel JSON QR / Private Key Hex / Alamat</label>
@@ -654,12 +679,12 @@ export const AddWalletModal: React.FC<{
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs text-vault-text-secondary">Password Wallet NanoWallet PC</label>
+              <label className="text-xs text-vault-text-secondary">Password / PIN 6 Digit Wallet PC / HP</label>
               <input
                 type="password"
                 value={qrPassword}
                 onChange={(e) => setQrPassword(e.target.value)}
-                placeholder="Masukkan password enkripsi QR…"
+                placeholder="Masukkan password atau PIN 6 digit…"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
               />
             </div>

@@ -1,9 +1,12 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import dnsSync from 'node:dns';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+
+dnsSync.setDefaultResultOrder('ipv4first');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -101,6 +104,18 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   } finally {
     clearTimeout(timer);
   }
+}
+
+function formatFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return 'Koneksi gagal';
+  if (err.name === 'AbortError') return 'Timeout koneksi ke server tujuan';
+  const cause = err.cause as { code?: string; message?: string } | undefined;
+  const code = cause?.code || '';
+  const detail = cause?.message && cause.message !== err.message ? cause.message : '';
+  if (code || detail) {
+    return `${err.message} (${[code, detail].filter(Boolean).join(': ')})`;
+  }
+  return err.message;
 }
 
 async function assertPublicDnsHost(hostname: string): Promise<void> {
@@ -368,7 +383,7 @@ async function startServer() {
       try {
         const resp = await fetchWithTimeout(
           'https://nodewatch.symbol.tools/api/nem/nodes',
-          { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.3.0' } },
+          { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.4.0' } },
           6500,
         );
         if (resp.ok) {
@@ -419,6 +434,315 @@ async function startServer() {
 
     const list = Array.from(discovered.values()).sort((a, b) => Number(b.isTls) - Number(a.isTls));
     res.json({ nodes: list });
+  });
+
+  // 3b) Symbol (XYM) Beta: Live Market Rates, Nodes & Account Sync
+  const SYMBOL_MAINNET_MOSAIC_ID = '6BED913FA20223F8';
+  const SYMBOL_TESTNET_MOSAIC_ID = '72C0212E67A08BCE';
+  const DEFAULT_SYMBOL_NODES: Record<'MAINNET' | 'TESTNET', Array<{ url: string; name: string }>> = {
+    MAINNET: [
+      { url: 'https://0.xym.stakeme.tokyo:3001', name: 'StakeMe Tokyo (SSL)' },
+      { url: 'https://xymtokyo.harvest-node.net:3001', name: 'HarvestNode Tokyo (SSL)' },
+      { url: 'https://sn1.msus-symbol.com:3001', name: 'MSUS Symbol (SSL)' },
+      { url: 'https://00.harvester.earth:3001', name: 'Harvester Earth (SSL)' },
+    ],
+    TESTNET: [
+      { url: 'https://001-sai-dual.symboltest.net:3001', name: 'Symbol Testnet Dual (SSL)' },
+    ],
+  };
+
+  app.get('/api/symbol/market', async (_req, res) => {
+    try {
+      let xymUsdPrice = 0;
+      let xymChange24h = 0;
+      let xemUsdPrice = 0;
+      let xemChange24h = 0;
+      let source = '';
+
+      try {
+        const cg = await fetchWithTimeout(
+          'https://api.coingecko.com/api/v3/simple/price?ids=nem,symbol&vs_currencies=usd&include_24hr_change=true',
+          { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0' } },
+          6500,
+        );
+        if (cg.ok) {
+          const data = (await cg.json()) as {
+            symbol?: { usd?: number; usd_24h_change?: number };
+            nem?: { usd?: number; usd_24h_change?: number };
+          };
+          if (data?.symbol?.usd && data.symbol.usd > 0) {
+            xymUsdPrice = data.symbol.usd;
+            xymChange24h = data.symbol.usd_24h_change ?? 0;
+          }
+          if (data?.nem?.usd && data.nem.usd > 0) {
+            xemUsdPrice = data.nem.usd;
+            xemChange24h = data.nem.usd_24h_change ?? 0;
+          }
+          if (xymUsdPrice > 0 && xemUsdPrice > 0) source = 'CoinGecko';
+        }
+      } catch {
+        // Fallback below
+      }
+
+      if (!xymUsdPrice) {
+        try {
+          const gt = await fetchWithTimeout(
+            'https://api.gateio.ws/api/v4/spot/tickers?currency_pair=XYM_USDT',
+            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0', Connection: 'close' } },
+            6500,
+          );
+          if (gt.ok) {
+            const list = (await gt.json()) as Array<{ last?: string; change_percentage?: string }>;
+            const last = Number(list?.[0]?.last ?? 0);
+            if (last > 0) {
+              xymUsdPrice = last;
+              xymChange24h = Number(list?.[0]?.change_percentage ?? 0);
+              source = source ? `${source} + Gate.io` : 'Gate.io';
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!xemUsdPrice) {
+        try {
+          const gt = await fetchWithTimeout(
+            'https://api.gateio.ws/api/v4/spot/tickers?currency_pair=XEM_USDT',
+            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0', Connection: 'close' } },
+            6500,
+          );
+          if (gt.ok) {
+            const list = (await gt.json()) as Array<{ last?: string; change_percentage?: string }>;
+            const last = Number(list?.[0]?.last ?? 0);
+            if (last > 0) {
+              xemUsdPrice = last;
+              xemChange24h = Number(list?.[0]?.change_percentage ?? 0);
+              source = source ? `${source} + Gate.io` : 'Gate.io';
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!xymUsdPrice || !xemUsdPrice) {
+        res.status(502).json({ error: 'Gagal memuat kurs live XYM / XEM saat ini.' });
+        return;
+      }
+
+      res.json({
+        xymUsdPrice,
+        xymChange24h,
+        xemUsdPrice,
+        xemChange24h,
+        xymToXemRate: xymUsdPrice / xemUsdPrice,
+        source: source || 'Live Feed',
+        fetchedAtMs: Date.now(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatFetchError(err) });
+    }
+  });
+
+  app.get('/api/symbol/nodes', async (req, res) => {
+    const network = String(req.query.network || 'MAINNET').toUpperCase() === 'TESTNET' ? 'TESTNET' : 'MAINNET';
+    const out = new Map<string, { url: string; name: string; network: 'MAINNET' | 'TESTNET'; isTls: boolean }>();
+    for (const def of DEFAULT_SYMBOL_NODES[network]) {
+      out.set(def.url, { ...def, network, isTls: def.url.startsWith('https://') });
+    }
+    if (network === 'MAINNET') {
+      try {
+        const resp = await fetchWithTimeout(
+          'https://nodewatch.symbol.tools/api/symbol/nodes/peer?only_ssl=true&limit=12',
+          { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0' } },
+          5500,
+        );
+        if (resp.ok) {
+          const items = (await resp.json()) as Array<{ endpoint?: string; friendlyName?: string; name?: string }>;
+          for (const item of items) {
+            if (!item.endpoint || out.size >= 12) continue;
+            try {
+              const valid = validateNodeUrl(item.endpoint);
+              if (!out.has(valid)) {
+                const parsed = new URL(valid);
+                out.set(valid, {
+                  url: valid,
+                  name: (item.friendlyName || item.name || parsed.hostname).slice(0, 32),
+                  network,
+                  isTls: valid.startsWith('https://'),
+                });
+              }
+            } catch {
+              // skip invalid node url
+            }
+          }
+        }
+      } catch {
+        // fall back to default nodes
+      }
+    }
+    res.json({ nodes: Array.from(out.values()) });
+  });
+
+  app.post('/api/symbol/account', async (req, res) => {
+    try {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Payload permintaan harus berupa objek JSON.' });
+        return;
+      }
+      const { address, network: rawNet, nodeUrl } = req.body as {
+        address?: unknown;
+        network?: unknown;
+        nodeUrl?: unknown;
+      };
+      if (typeof address !== 'string') {
+        res.status(400).json({ error: 'Alamat Symbol (XYM) wajib diisi.' });
+        return;
+      }
+      const cleanAddr = address.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!/^[NT][A-Z2-7]{38}$/.test(cleanAddr)) {
+        res.status(400).json({ error: 'Alamat Symbol (XYM) tidak valid (harus 39 karakter Base32 diawali N atau T).' });
+        return;
+      }
+      const inferredNet: 'MAINNET' | 'TESTNET' = cleanAddr.startsWith('T') ? 'TESTNET' : 'MAINNET';
+      const network: 'MAINNET' | 'TESTNET' =
+        rawNet === 'TESTNET' ? 'TESTNET' : rawNet === 'MAINNET' ? 'MAINNET' : inferredNet;
+      if (network !== inferredNet) {
+        res.status(400).json({ error: `Alamat berawalan ${cleanAddr[0]} termasuk jaringan ${inferredNet}.` });
+        return;
+      }
+      const mosaicId = network === 'TESTNET' ? SYMBOL_TESTNET_MOSAIC_ID : SYMBOL_MAINNET_MOSAIC_ID;
+
+      const candidates: string[] = [];
+      if (typeof nodeUrl === 'string' && nodeUrl.trim()) {
+        try {
+          const validCustom = validateNodeUrl(nodeUrl.trim());
+          candidates.push(validCustom);
+        } catch (err) {
+          res.status(400).json({ error: err instanceof Error ? err.message : 'URL node Symbol tidak valid.' });
+          return;
+        }
+      }
+      for (const def of DEFAULT_SYMBOL_NODES[network]) {
+        if (!candidates.includes(def.url)) candidates.push(def.url);
+      }
+
+      let lastError = 'Tidak ada node Symbol aktif yang merespons.';
+      for (const base of candidates.slice(0, 4)) {
+        try {
+          const parsedBase = new URL(base);
+          await assertPublicDnsHost(parsedBase.hostname);
+          const startMs = Date.now();
+          const accResp = await fetchWithTimeout(
+            `${base}/accounts/${encodeURIComponent(cleanAddr)}`,
+            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0', Connection: 'close' }, redirect: 'manual' },
+            6000,
+          );
+          const latencyMs = Math.max(1, Date.now() - startMs);
+          if (accResp.status === 404) {
+            res.json({
+              address: cleanAddr,
+              network,
+              nodeUrl: base,
+              latencyMs,
+              balanceMicroXym: '0',
+              importance: '0',
+              height: 0,
+              accountFound: false,
+              mosaicId,
+              transactions: [],
+              syncedAtMs: Date.now(),
+            });
+            return;
+          }
+          if (!accResp.ok) {
+            lastError = `Node ${parsedBase.hostname} mengembalikan HTTP ${accResp.status}`;
+            continue;
+          }
+          const accText = await readTextLimited(accResp, 500_000);
+          const accJson = JSON.parse(accText) as {
+            account?: {
+              importance?: string;
+              importanceHeight?: string;
+              mosaics?: Array<{ id?: string; amount?: string }>;
+            };
+          };
+          const xymMosaic = (accJson.account?.mosaics || []).find((m) => String(m.id || '').toUpperCase() === mosaicId);
+          const balanceMicroXym = String(xymMosaic?.amount || '0');
+          const importance = String(accJson.account?.importance || '0');
+
+          let height = 0;
+          try {
+            const chResp = await fetchWithTimeout(
+              `${base}/chain/info`,
+              { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0', Connection: 'close' }, redirect: 'manual' },
+              3500,
+            );
+            if (chResp.ok) {
+              const chJson = (await chResp.json()) as { height?: string };
+              height = Number(chJson.height || 0);
+            }
+          } catch {
+            // optional chain height
+          }
+
+          let transactions: Array<{ hash: string; type: number; height: string; amountMicro: string; timestamp: string }> = [];
+          try {
+            const txResp = await fetchWithTimeout(
+              `${base}/transactions/confirmed?address=${encodeURIComponent(cleanAddr)}&pageSize=8&order=desc`,
+              { headers: { Accept: 'application/json', 'User-Agent': 'XemVault/1.4.0', Connection: 'close' }, redirect: 'manual' },
+              4500,
+            );
+            if (txResp.ok) {
+              const txText = await readTextLimited(txResp, 800_000);
+              const txJson = JSON.parse(txText) as {
+                data?: Array<{
+                  meta?: { hash?: string; height?: string; timestamp?: string };
+                  transaction?: {
+                    type?: number;
+                    mosaics?: Array<{ id?: string; amount?: string }>;
+                  };
+                }>;
+              };
+              transactions = (txJson.data || []).map((entry) => {
+                const txM = (entry.transaction?.mosaics || []).find((m) => String(m.id || '').toUpperCase() === mosaicId);
+                return {
+                  hash: String(entry.meta?.hash || ''),
+                  type: Number(entry.transaction?.type || 0),
+                  height: String(entry.meta?.height || '0'),
+                  amountMicro: String(txM?.amount || '0'),
+                  timestamp: String(entry.meta?.timestamp || '0'),
+                };
+              });
+            }
+          } catch {
+            // optional tx list
+          }
+
+          res.json({
+            address: cleanAddr,
+            network,
+            nodeUrl: base,
+            latencyMs,
+            balanceMicroXym,
+            importance,
+            height,
+            accountFound: true,
+            mosaicId,
+            transactions,
+            syncedAtMs: Date.now(),
+          });
+          return;
+        } catch (err) {
+          lastError = formatFetchError(err);
+        }
+      }
+
+      res.status(502).json({ error: lastError });
+    } catch (err) {
+      res.status(500).json({ error: formatFetchError(err) });
+    }
   });
 
   // 4) Strict Exchange REST Proxy (allowlisted official exchanges only)
@@ -486,7 +810,12 @@ async function startServer() {
         return;
       }
 
-      const safeHeaders: Record<string, string> = { Accept: 'application/json' };
+      const safeHeaders: Record<string, string> = {
+        Accept: 'application/json',
+        'Accept-Encoding': 'identity',
+        'User-Agent': 'XemVault/1.4.0',
+        Connection: 'close',
+      };
       const allowedHeaderNames = new Set([
         'key',
         'signtimestamp',
@@ -518,20 +847,46 @@ async function startServer() {
         }
       }
 
-      const upstream = await fetchWithTimeout(
-        parsed.toString(),
-        {
-          method: upperMethod,
-          headers: safeHeaders,
-          body: upperMethod === 'POST' ? body : undefined,
-          redirect: 'manual',
-        },
-        9000,
-      );
+      const maxAttempts = upperMethod === 'GET' ? 3 : 1;
+      let upstream: Response | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          upstream = await fetchWithTimeout(
+            parsed.toString(),
+            {
+              method: upperMethod,
+              headers: safeHeaders,
+              body: upperMethod === 'POST' ? body : undefined,
+              redirect: 'manual',
+            },
+            15000,
+          );
+          break;
+        } catch (fetchErr) {
+          lastErr = fetchErr;
+          const msg = formatFetchError(fetchErr).toLowerCase();
+          const transient =
+            msg.includes('fetch failed') ||
+            msg.includes('econnreset') ||
+            msg.includes('etimedout') ||
+            msg.includes('epipe') ||
+            msg.includes('und_err_socket') ||
+            msg.includes('timeout');
+          if (attempt < maxAttempts && transient) {
+            await new Promise((r) => setTimeout(r, attempt === 1 ? 350 : 800));
+            continue;
+          }
+          throw fetchErr;
+        }
+      }
+      if (!upstream) {
+        throw lastErr instanceof Error ? lastErr : new Error('Exchange unreachable');
+      }
       const text = await readTextLimited(upstream, 1_500_000);
       res.status(upstream.status).type('application/json').send(text || '{}');
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Exchange unreachable' });
+      res.status(502).json({ error: formatFetchError(err) });
     }
   });
 
@@ -582,10 +937,10 @@ async function startServer() {
   // 6) GitHub Releases Update Checker
   app.get('/api/update/check', async (req, res) => {
     const currentVersion =
-      String(req.query.currentVersion || '1.3.0')
+      String(req.query.currentVersion || '1.4.0')
         .replace(/^v/i, '')
         .replace(/[^0-9A-Za-z._-]/g, '')
-        .slice(0, 32) || '1.3.0';
+        .slice(0, 32) || '1.4.0';
     try {
       const resp = await fetchWithTimeout(
         'https://api.github.com/repos/soeb168/xemvault-nem-wallet-pc-/releases/latest',

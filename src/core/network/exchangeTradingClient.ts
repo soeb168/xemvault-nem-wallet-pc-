@@ -469,16 +469,43 @@ function normalizePair(raw: string): string {
 }
 
 async function proxyFetch(url: string, method = 'GET', headers: Record<string, string> = {}, body?: string) {
-  const resp = await fetch('/api/exchange/proxy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, method, headers, body }),
-  });
-  const text = await resp.text();
-  if (!resp.ok) {
-    throw new Error(`Exchange HTTP ${resp.status}: ${text.slice(0, 180)}`);
+  const upper = method.toUpperCase();
+  const maxAttempts = upper === 'GET' ? 2 : 1;
+  let lastError: Error | null = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const resp = await fetch('/api/exchange/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, method: upper, headers, body }),
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        if (attempt < maxAttempts && resp.status === 502) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+        let detail = text.slice(0, 180);
+        try {
+          const parsed = JSON.parse(text) as { error?: string; message?: string };
+          if (parsed?.error) detail = parsed.error;
+          else if (parsed?.message) detail = parsed.message;
+        } catch {
+          // keep raw snippet
+        }
+        throw new Error(`Exchange HTTP ${resp.status}: ${detail}`);
+      }
+      return text ? JSON.parse(text) : null;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < maxAttempts && /fetch failed|network|timeout/i.test(lastError.message)) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      throw lastError;
+    }
   }
-  return text ? JSON.parse(text) : null;
+  throw lastError || new Error('Exchange unreachable');
 }
 
 export const ExchangeTradingClient = {

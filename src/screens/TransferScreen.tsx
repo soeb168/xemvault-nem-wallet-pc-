@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Send, QrCode, Shield, Upload, CheckCircle2, AlertTriangle, Users } from 'lucide-react';
+import { Send, QrCode, Shield, CheckCircle2, AlertTriangle, Users } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
-import { NemQrParser } from '../core/security/nemQrParser.ts';
-import { decodeQrFromImageFile, generateQrDataUrl } from '../core/network/marketAndUtils.ts';
+import { generateQrDataUrl } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 
 export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab = 0 }) => {
@@ -61,23 +60,6 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
     }
   };
 
-  const handleUploadQrRecipient = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const decoded = await decodeQrFromImageFile(file);
-      const parsed = NemQrParser.parse(decoded);
-      if (parsed.kind === 'address') {
-        setRecipient(parsed.address);
-        v.emitToast('Alamat penerima terbaca dari QR');
-      } else {
-        v.emitToast('QR bukan alamat NEM.');
-      }
-    } catch (err) {
-      v.emitToast(err instanceof Error ? err.message : 'Gagal membaca QR');
-    }
-  };
-
   return (
     <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
       <SectionHeader title="Transfer XEM" subtitle="Biaya layanan aplikasi 0% — hanya biaya jaringan standar NEM NIS1" />
@@ -121,10 +103,6 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
                 >
                   <Users className="w-3.5 h-3.5" /> Kontak
                 </button>
-                <label className="inline-flex items-center gap-1 text-xs text-nem-teal hover:underline cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" /> QR
-                  <input type="file" accept="image/*" onChange={handleUploadQrRecipient} className="hidden" />
-                </label>
               </div>
             </div>
             <input

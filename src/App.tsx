@@ -29,6 +29,8 @@ import { SecurityAuditScreen } from './screens/SecurityAuditScreen.tsx';
 import { PayoutScreen } from './screens/PayoutScreen.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
 import { GameScreen } from './screens/GameScreen.tsx';
+import { XymWalletScreen } from './screens/XymWalletScreen.tsx';
+import { SwapXymXemScreen } from './screens/SwapXymXemScreen.tsx';
 import { ComingSoonScreen, type ComingSoonFeatureId } from './screens/ComingSoonScreen.tsx';
 import { WalletLockGate } from './components/WalletLockGate.tsx';
 import { DonateModal } from './components/DonateModal.tsx';
@@ -53,6 +55,7 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<MainTab>('wallet');
   const [transferSub, setTransferSub] = useState<number>(0);
   const [subScreen, setSubScreen] = useState<SubScreen>(null);
+  const [swapSenderXym, setSwapSenderXym] = useState<string>('');
   const [donateOpen, setDonateOpen] = useState(false);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const lockInitRef = useRef(false);
@@ -165,7 +168,7 @@ export const App: React.FC = () => {
     { id: 'wallet', label: s.navHome || 'Beranda', icon: Wallet },
     { id: 'nodes', label: s.navNodes || 'Node', icon: Server },
     { id: 'trading', label: s.navTrading || 'Trading', icon: CandlestickChart },
-    { id: 'transfer', label: s.navSend || 'Kirim', icon: ArrowLeftRight },
+    { id: 'transfer', label: s.navSend || 'Kirim / Terima', icon: ArrowLeftRight },
     { id: 'ecosystem', label: s.navFeatures || 'Fitur', icon: Compass },
   ];
 
@@ -194,12 +197,32 @@ export const App: React.FC = () => {
     if (subScreen === 'game') {
       return <GameScreen onBack={() => setSubScreen(null)} onOpenDonate={() => setDonateOpen(true)} />;
     }
-    if (
-      subScreen === 'btc-wallet' ||
-      subScreen === 'casino' ||
-      subScreen === 'xym-wallet' ||
-      subScreen === 'swap-xym-xem'
-    ) {
+    if (subScreen === 'xym-wallet') {
+      return (
+        <XymWalletScreen
+          onBack={() => setSubScreen(null)}
+          onOpenSwap={(senderAddr) => {
+            setSwapSenderXym(senderAddr || '');
+            setSubScreen('swap-xym-xem');
+          }}
+          onNotify={emitToast}
+        />
+      );
+    }
+    if (subScreen === 'swap-xym-xem') {
+      return (
+        <SwapXymXemScreen
+          initialSenderXym={swapSenderXym}
+          onBack={() => setSubScreen(null)}
+          onOpenTrading={() => {
+            setSubScreen(null);
+            setTab('trading');
+          }}
+          onNotify={emitToast}
+        />
+      );
+    }
+    if (subScreen === 'btc-wallet' || subScreen === 'casino') {
       return (
         <ComingSoonScreen
           feature={subScreen}
@@ -258,7 +281,7 @@ export const App: React.FC = () => {
       >
         <div className="flex items-center gap-3 px-2 py-2 mb-6">
           <div className="w-10 h-10 rounded-xl bg-nem-teal-dark border border-nem-teal/30 flex items-center justify-center shrink-0">
-            <img src="/assets/img_xem_balance_logo.png" alt="XemVault" className="w-6 h-6 object-contain" />
+            <img src="/assets/img_xem_balance_logo.png" alt="XemVault" className="w-6 h-6 object-contain animate-[spin_10s_linear_infinite]" />
           </div>
           <div className="min-w-0">
             <p className="text-base font-extrabold tracking-tight text-vault-text leading-tight">XemVault</p>
@@ -420,12 +443,12 @@ export const App: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => navigateTab(item.id)}
-              className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition-colors cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 rounded-xl text-[10px] leading-tight text-center font-medium transition-colors cursor-pointer min-w-0 flex-1 ${
                 active ? 'text-nem-teal' : 'text-vault-text-tertiary'
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span>{item.label}</span>
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="max-w-full truncate">{item.label}</span>
             </button>
           );
         })}
