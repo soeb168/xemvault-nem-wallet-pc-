@@ -120,7 +120,7 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
           { id: 'multisig' as ModuleId, label: 'Multisig', icon: Users },
           { id: 'apostille' as ModuleId, label: 'Apostille', icon: FileCheck },
           { id: 'explorer' as ModuleId, label: 'Explorer', icon: Compass },
-          { id: 'harvest' as ModuleId, label: 'Harvest', icon: Zap },
+          { id: 'harvest' as ModuleId, label: 'Supernode & Harvest', icon: Zap },
         ].map((item) => (
           <button
             key={item.id}
@@ -425,31 +425,82 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
         </div>
       )}
 
-      {mod === 'harvest' && (
-        <VaultCard className="space-y-3">
-          <div className="text-sm font-bold text-vault-text">Monitor Harvesting & Payout</div>
-          <p className="text-xs text-vault-text-secondary">
-            Pantau reward delegated harvesting dan kesehatan endpoint payout node Anda secara berkala.
-          </p>
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
-              <div className="text-vault-text-tertiary">Blok Harvest</div>
-              <div className="text-lg font-mono font-bold text-nem-teal">{v.activeWallet?.harvestedBlocks || 0}</div>
+      {mod === 'harvest' && (() => {
+        const onlineRules = v.payoutRules.filter((r) => r.lastPingCode >= 200 && r.lastPingCode < 400).length;
+        const totalHarvestFee = v.harvests.reduce((sum, h) => sum + (h.totalFeeMicro || 0), 0);
+        return (
+          <VaultCard className="space-y-3.5">
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-vault-text">Supernode & Monitor Harvesting</div>
+              <p className="text-xs text-vault-text-secondary">
+                Pantau status supernode NIS1 (heartbeat & tinggi blok), reward delegated harvesting, dan endpoint payout Anda.
+              </p>
             </div>
-            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
-              <div className="text-vault-text-tertiary">Aturan Payout Aktif</div>
-              <div className="text-lg font-mono font-bold text-nem-cyan">{v.payoutRules.length}</div>
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border flex items-center justify-between gap-3 text-xs">
+              <div className="min-w-0">
+                <div className="font-semibold text-vault-text truncate">
+                  {v.activeNode?.name || 'Belum ada node aktif'}
+                </div>
+                <div className="text-[11px] font-mono text-vault-text-tertiary truncate">
+                  {v.activeNode?.url || 'Pilih node di tab Node'}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className={`font-semibold ${v.activeNode?.online ? 'text-nem-teal' : 'text-nem-gold'}`}>
+                  {v.activeNode?.online ? `Online · ${v.activeNode.latencyMs}ms` : 'Offline'}
+                </div>
+                <div className="text-[11px] font-mono text-vault-text-tertiary">
+                  {v.activeNode?.isTls ? 'HTTPS/TLS' : 'HTTP'}
+                  {v.activeNode?.blockHeight ? ` · #${v.activeNode.blockHeight.toLocaleString()}` : ''}
+                </div>
+              </div>
             </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenPayout}
-            className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm cursor-pointer"
-          >
-            Buka Monitor Payout
-          </button>
-        </VaultCard>
-      )}
+            <div className="grid grid-cols-3 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
+                <div className="text-vault-text-tertiary">Blok Harvest</div>
+                <div className="text-lg font-mono font-bold text-nem-teal">{v.activeWallet?.harvestedBlocks || 0}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
+                <div className="text-vault-text-tertiary">Total Reward</div>
+                <div className="text-lg font-mono font-bold text-nem-cyan">
+                  {NemAddressValidator.formatMicroXem(totalHarvestFee, 2)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-vault-surface border border-vault-border">
+                <div className="text-vault-text-tertiary">Supernode Online</div>
+                <div className="text-lg font-mono font-bold text-nem-gold">
+                  {onlineRules}/{v.payoutRules.length}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-vault-surface border border-nem-teal/30 text-xs">
+              <label className="inline-flex items-center gap-2 font-semibold text-vault-text cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={v.preferences.autoFollowSupernode}
+                  onChange={(e) => v.toggleAutoFollowSupernode(e.target.checked)}
+                  className="accent-nem-teal"
+                />
+                <span>Auto Ikut Supernode terbaik</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => void v.autoJoinBestSupernode(false)}
+                className="text-xs font-semibold text-nem-teal hover:underline cursor-pointer"
+              >
+                Ikuti Sekarang →
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenPayout}
+              className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 cursor-pointer"
+            >
+              Buka Supernode & Payout Monitor
+            </button>
+          </VaultCard>
+        );
+      })()}
     </div>
   );
 };

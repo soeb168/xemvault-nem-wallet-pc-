@@ -192,17 +192,17 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
       {/* Voluntary Traktir Kopi Banner */}
       <VaultCard
         onClick={() => setModal('donate')}
-        className="p-0 overflow-hidden border-nem-amber/40 relative"
+        className="p-0 overflow-hidden border-nem-gold/40 relative"
       >
         <div className="flex items-center gap-4 p-4">
           <img
             src="/assets/warm_coffee.jpg"
             alt="Traktir Kopi"
-            className="w-16 h-16 rounded-xl object-cover border border-nem-amber/30 shrink-0"
+            className="w-16 h-16 rounded-xl object-cover border border-nem-gold/30 shrink-0"
           />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-bold text-vault-text flex items-center gap-1.5">
-              <Coffee className="w-4 h-4 text-nem-amber" />
+              <Coffee className="w-4 h-4 text-nem-gold" />
               <span>Traktir Kopi (Opsional)</span>
             </p>
             <p className="text-xs text-vault-text-secondary mt-0.5">
@@ -247,7 +247,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <Coins className="w-5 h-5 text-nem-amber shrink-0" />
+              <Coins className="w-5 h-5 text-nem-gold shrink-0" />
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-vault-text">Mata Uang Fiat</p>
                 <p className="text-xs text-vault-text-secondary">{preferences.fiatCurrencyCode}</p>
@@ -381,7 +381,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         <VaultCard>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <Bell className="w-5 h-5 text-nem-amber shrink-0" />
+              <Bell className="w-5 h-5 text-nem-gold shrink-0" />
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-vault-text">Notifikasi Transaksi</p>
                 <p className="text-xs text-vault-text-secondary">Tampilkan pemberitahuan aktivitas dompet</p>
@@ -524,7 +524,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         <VaultCard onClick={() => setModal('contact')}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <Mail className="w-5 h-5 text-nem-amber" />
+              <Mail className="w-5 h-5 text-nem-gold" />
               <div>
                 <p className="text-sm font-semibold text-vault-text">Hubungi Kami (Google Sheet)</p>
                 <p className="text-xs text-vault-text-secondary">Kirim masukan lewat webhook Apps Script</p>
@@ -890,7 +890,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         onClose={() => setModal(null)}
       >
         <div className="space-y-4">
-          <div className="relative rounded-2xl overflow-hidden border border-nem-amber/30 h-28">
+          <div className="relative rounded-2xl overflow-hidden border border-nem-gold/30 h-28">
             <img src="/assets/warm_coffee.jpg" alt="Kopi hangat" className="w-full h-full object-cover" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent flex items-end p-3">
               <p className="text-xs font-medium text-white">

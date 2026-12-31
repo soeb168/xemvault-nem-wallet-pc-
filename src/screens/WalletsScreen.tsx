@@ -207,7 +207,7 @@ export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                             <span>{w.pqProtected ? 'Quantum Protected' : 'Kunci Terenkripsi'}</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-nem-amber">
+                          <span className="inline-flex items-center gap-1 text-nem-gold">
                             <Eye className="w-3.5 h-3.5" />
                             <span>Watch-Only</span>
                           </span>

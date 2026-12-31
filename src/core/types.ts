@@ -82,6 +82,7 @@ export interface PayoutRuleEntity {
   lastCheckedMs: number;
   statusLabel: string;
   trackedRewardMicro: number;
+  isAutoFollowed?: boolean;
 }
 
 export interface ServiceFeeLogEntity {
@@ -108,6 +109,7 @@ export interface ContactEntity {
 
 export interface VaultPreferences {
   autoNodeEnabled: boolean;
+  autoFollowSupernode: boolean;
   selectedNetwork: NemNetworkId;
   activeNodeUrl: string;
   defaultNodeUrl: string;

@@ -22,9 +22,8 @@ import {
   Gamepad2,
   Bitcoin,
   Dices,
-  Coins,
-  ArrowRight,
   QrCode,
+  UserPlus,
 } from 'lucide-react';
 import type { TransactionEntity } from '../core/types.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
@@ -39,7 +38,7 @@ import { ExportWalletQrModal } from '../components/ExportWalletQrModal.tsx';
 export const WalletScreen: React.FC<{
   onNavigateTab: (tab: 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem', transferSub?: number) => void;
   onOpenSubScreen: (
-    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | 'btc-wallet' | 'casino' | 'xym-wallet' | 'swap-xym-xem',
+    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | 'btc-wallet' | 'casino',
   ) => void;
   onOpenDonate: () => void;
   onLockNow: () => void;
@@ -55,6 +54,7 @@ export const WalletScreen: React.FC<{
   const [currencyQuery, setCurrencyQuery] = useState('');
   const [selectedTx, setSelectedTx] = useState<TransactionEntity | null>(null);
   const [showContacts, setShowContacts] = useState(false);
+  const [editingContactId, setEditingContactId] = useState(0);
   const [contactName, setContactName] = useState('');
   const [contactAddr, setContactAddr] = useState('');
   const [contactNote, setContactNote] = useState('');
@@ -67,6 +67,12 @@ export const WalletScreen: React.FC<{
   const fiatValue = balanceXem * unitPrice;
   const isUp = v.market.change24hPercent >= 0;
 
+  const findContactByAddress = (rawAddr?: string) => {
+    const clean = NemAddressValidator.normalizeAddress(rawAddr || '');
+    if (!clean) return null;
+    return v.contacts.find((c) => NemAddressValidator.normalizeAddress(c.address) === clean) || null;
+  };
+
   const allCurrencies = WorldCatalog.getAllCurrencies(Object.keys(v.market.fxRates)).filter(
     (c) =>
       !currencyQuery.trim() ||
@@ -74,10 +80,20 @@ export const WalletScreen: React.FC<{
       c.name.toLowerCase().includes(currencyQuery.toLowerCase()),
   );
 
-  const openSaveContact = (prefillAddr = '') => {
-    setContactName('');
-    setContactAddr(prefillAddr);
-    setContactNote('');
+  const openSaveContact = (prefillAddr = '', suggestedLabel = '', suggestedNote = '') => {
+    const clean = NemAddressValidator.normalizeAddress(prefillAddr);
+    const existing = clean ? findContactByAddress(clean) : null;
+    if (existing) {
+      setEditingContactId(existing.id);
+      setContactName(existing.name);
+      setContactAddr(existing.address);
+      setContactNote(existing.note);
+    } else {
+      setEditingContactId(0);
+      setContactName(suggestedLabel);
+      setContactAddr(clean || prefillAddr);
+      setContactNote(suggestedNote);
+    }
     setShowContacts(true);
   };
 
@@ -365,36 +381,31 @@ export const WalletScreen: React.FC<{
         ))}
       </div>
 
-      {/* Ecosystem Menus (Beta & Coming Soon) */}
+      {/* Ecosystem Menus (Coming Soon) */}
       <VaultCard className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-vault-text">Menu Ekosistem — Beta & Akan Datang</p>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-teal">XYM Beta Aktif</span>
+          <p className="text-xs font-bold text-vault-text">Menu Ekosistem — Akan Datang</p>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-gold">Segera Hadir</span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 gap-2">
           {([
-            { id: 'xym-wallet', label: 'Wallet XYM', sub: 'Symbol', status: 'BETA', icon: Coins, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
-            { id: 'swap-xym-xem', label: 'Swap XYM → XEM', sub: 'Satu arah', status: 'BETA', icon: ArrowRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark' },
             { id: 'btc-wallet', label: 'Wallet BTC', sub: 'Bitcoin', status: 'Akan datang', icon: Bitcoin, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
             { id: 'casino', label: 'Kasino XEM', sub: 'Hiburan', status: 'Akan datang', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
           ] as const).map((item) => {
             const Icon = item.icon;
-            const isBeta = item.status === 'BETA';
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onOpenSubScreen(item.id)}
-                className={`flex items-center gap-2.5 p-2.5 rounded-xl bg-vault-surface border hover:bg-vault-elevated transition-colors text-left cursor-pointer ${
-                  isBeta ? 'border-nem-teal/40 hover:border-nem-teal' : 'border-vault-border hover:border-nem-gold/40'
-                }`}
+                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-vault-surface border border-vault-border hover:bg-vault-elevated hover:border-nem-gold/40 transition-colors text-left cursor-pointer"
               >
                 <div className={`w-8 h-8 rounded-lg ${item.bg} flex items-center justify-center shrink-0 ${item.color}`}>
                   <Icon className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-[11px] font-bold text-vault-text truncate">{item.label}</div>
-                  <div className={`text-[10px] font-semibold truncate ${isBeta ? 'text-nem-teal' : 'text-nem-gold'}`}>
+                  <div className="text-[10px] font-semibold truncate text-nem-gold">
                     {item.status}
                   </div>
                 </div>
@@ -521,14 +532,25 @@ export const WalletScreen: React.FC<{
           <div className="space-y-2">
             {v.transactions.slice(0, 30).map((tx) => {
               const isIn = tx.direction === 'IN';
+              const savedCp = findContactByAddress(tx.counterparty);
+              const senderNorm = NemAddressValidator.normalizeAddress(tx.senderAddress || '');
+              const canQuickSaveSender =
+                isIn &&
+                Boolean(senderNorm) &&
+                Boolean(NemAddressValidator.detectNetwork(senderNorm)) &&
+                senderNorm !== wallet?.address &&
+                !findContactByAddress(senderNorm);
+
               return (
-                <button
+                <div
                   key={tx.txHash}
-                  type="button"
-                  onClick={() => setSelectedTx(tx)}
-                  className="w-full text-left p-3.5 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                  className="w-full p-3.5 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTx(tx)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                  >
                     <div
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                         isIn ? 'bg-nem-teal-dark text-nem-teal' : 'bg-nem-gold-dark text-nem-gold'
@@ -539,17 +561,40 @@ export const WalletScreen: React.FC<{
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-vault-text truncate">
                         {isIn ? 'Terima XEM' : tx.direction === 'SELF' ? 'Self Transfer' : 'Kirim XEM'}
+                        {savedCp ? <span className="text-nem-cyan font-medium"> · {savedCp.name}</span> : null}
                       </div>
                       <div className="text-[11px] text-vault-text-secondary font-mono truncate">
                         {NemAddressValidator.shortenAddress(tx.counterparty)} · {NemAddressValidator.formatNemTimestamp(tx.nemTimestamp)}
                       </div>
                     </div>
+                  </button>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTx(tx)}
+                      className={`text-sm font-mono font-bold tabular-nums cursor-pointer ${isIn ? 'text-nem-teal' : 'text-vault-text'}`}
+                    >
+                      {isIn ? '+' : '-'}
+                      {NemAddressValidator.formatMicroXem(tx.amountMicro, 4)}
+                    </button>
+                    {canQuickSaveSender && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openSaveContact(
+                            senderNorm,
+                            `Pengirim ${NemAddressValidator.shortenAddress(senderNorm)}`,
+                            `Dari transaksi masuk Blok #${tx.blockHeight}`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-nem-gold-dark/80 border border-nem-gold/30 text-[10px] font-semibold text-nem-gold hover:opacity-90 cursor-pointer"
+                      >
+                        <UserPlus className="w-3 h-3" />
+                        <span>Simpan Pengirim</span>
+                      </button>
+                    )}
                   </div>
-                  <div className={`text-sm font-mono font-bold tabular-nums shrink-0 ${isIn ? 'text-nem-teal' : 'text-vault-text'}`}>
-                    {isIn ? '+' : '-'}
-                    {NemAddressValidator.formatMicroXem(tx.amountMicro, 4)}
-                  </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -640,59 +685,122 @@ export const WalletScreen: React.FC<{
         title="Detail Transaksi On-Chain"
         onClose={() => setSelectedTx(null)}
       >
-        {selectedTx && (
-          <div className="space-y-3 text-xs">
-            <div className="p-3.5 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between">
-              <span className="text-vault-text-secondary">Jumlah</span>
-              <span className="text-base font-mono font-bold text-nem-teal">
-                {NemAddressValidator.formatMicroXem(selectedTx.amountMicro, 6, true)}
-              </span>
-            </div>
-            {[
-              { label: 'TXID / Hash', value: selectedTx.txHash },
-              { label: 'Pengirim', value: selectedTx.senderAddress || '—' },
-              { label: 'Penerima', value: selectedTx.recipientAddress || '—' },
-              { label: 'Public Key Signer', value: selectedTx.signerPublicKey || '—' },
-              { label: 'Biaya Jaringan', value: NemAddressValidator.formatMicroXem(selectedTx.feeMicro, 6, true) },
-              { label: 'Blok', value: `#${selectedTx.blockHeight}` },
-              { label: 'Waktu', value: NemAddressValidator.formatNemTimestamp(selectedTx.nemTimestamp) },
-              { label: 'Pesan', value: selectedTx.message || '(tanpa pesan)' },
-            ].map((row) => (
-              <div key={row.label} className="space-y-1">
-                <div className="text-vault-text-tertiary">{row.label}</div>
-                <div className="font-mono text-vault-text break-all bg-vault-card border border-vault-border rounded-lg p-2">
-                  {row.value}
-                </div>
+        {selectedTx && (() => {
+          const senderNorm = NemAddressValidator.normalizeAddress(selectedTx.senderAddress || '');
+          const senderValid = Boolean(senderNorm) && Boolean(NemAddressValidator.detectNetwork(senderNorm));
+          const savedSender = senderValid ? findContactByAddress(senderNorm) : null;
+          const recipNorm = NemAddressValidator.normalizeAddress(selectedTx.recipientAddress || '');
+          const recipValid = Boolean(recipNorm) && Boolean(NemAddressValidator.detectNetwork(recipNorm));
+          const savedRecip = recipValid ? findContactByAddress(recipNorm) : null;
+          return (
+            <div className="space-y-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between">
+                <span className="text-vault-text-secondary">Jumlah</span>
+                <span className="text-base font-mono font-bold text-nem-teal">
+                  {NemAddressValidator.formatMicroXem(selectedTx.amountMicro, 6, true)}
+                </span>
               </div>
-            ))}
-            <div className="flex flex-wrap gap-2 pt-2">
-              <CopyInlineButton value={selectedTx.txHash} label="Salin Hash" onCopied={v.emitToast} />
-              {selectedTx.counterparty && (
+              {[
+                { label: 'TXID / Hash', value: selectedTx.txHash },
+                {
+                  label: savedSender ? `Pengirim (${savedSender.name})` : 'Pengirim',
+                  value: selectedTx.senderAddress || '—',
+                },
+                {
+                  label: savedRecip ? `Penerima (${savedRecip.name})` : 'Penerima',
+                  value: selectedTx.recipientAddress || '—',
+                },
+                { label: 'Public Key Signer', value: selectedTx.signerPublicKey || '—' },
+                { label: 'Biaya Jaringan', value: NemAddressValidator.formatMicroXem(selectedTx.feeMicro, 6, true) },
+                { label: 'Blok', value: `#${selectedTx.blockHeight}` },
+                { label: 'Waktu', value: NemAddressValidator.formatNemTimestamp(selectedTx.nemTimestamp) },
+                { label: 'Pesan', value: selectedTx.message || '(tanpa pesan)' },
+              ].map((row) => (
+                <div key={row.label} className="space-y-1">
+                  <div className="text-vault-text-tertiary">{row.label}</div>
+                  <div className="font-mono text-vault-text break-all bg-vault-card border border-vault-border rounded-lg p-2">
+                    {row.value}
+                  </div>
+                </div>
+              ))}
+              <div className="flex flex-wrap gap-2 pt-2">
+                <CopyInlineButton value={selectedTx.txHash} label="Salin Hash" onCopied={v.emitToast} />
+                {senderValid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blk = selectedTx.blockHeight;
+                      setSelectedTx(null);
+                      openSaveContact(
+                        senderNorm,
+                        savedSender?.name || `Pengirim ${NemAddressValidator.shortenAddress(senderNorm)}`,
+                        savedSender?.note || `Pengirim TX Blok #${blk}`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-gold-dark border border-nem-gold/40 text-nem-gold text-xs font-semibold hover:opacity-90 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>{savedSender ? `Edit Kontak Pengirim (${savedSender.name})` : 'Simpan Pengirim sebagai Kontak'}</span>
+                  </button>
+                )}
+                {recipValid && recipNorm !== senderNorm && recipNorm !== wallet?.address && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blk = selectedTx.blockHeight;
+                      setSelectedTx(null);
+                      openSaveContact(
+                        recipNorm,
+                        savedRecip?.name || `Penerima ${NemAddressValidator.shortenAddress(recipNorm)}`,
+                        savedRecip?.note || `Penerima TX Blok #${blk}`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vault-elevated border border-vault-border text-nem-cyan text-xs font-semibold hover:border-nem-cyan/40 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>{savedRecip ? `Edit Penerima (${savedRecip.name})` : 'Simpan Penerima'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </ModalSheet>
+
+      <ModalSheet
+        open={showContacts}
+        title="Kontak Wallet"
+        onClose={() => {
+          setShowContacts(false);
+          setEditingContactId(0);
+        }}
+      >
+        <div className="space-y-4">
+          <div className="space-y-2 p-3.5 rounded-xl bg-vault-card border border-vault-border">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-vault-text">
+                {editingContactId > 0 ? 'Perbarui Kontak Tersimpan' : 'Simpan Kontak Baru'}
+              </div>
+              {editingContactId > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    const cp = selectedTx.counterparty;
-                    setSelectedTx(null);
-                    openSaveContact(cp);
+                    setEditingContactId(0);
+                    setContactName('');
+                    setContactAddr('');
+                    setContactNote('');
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-nem-gold-dark text-nem-gold text-xs font-semibold cursor-pointer"
+                  className="text-[11px] text-vault-text-secondary hover:text-vault-text cursor-pointer"
                 >
-                  Simpan ke Kontak
+                  Batal Edit
                 </button>
               )}
             </div>
-          </div>
-        )}
-      </ModalSheet>
-
-      <ModalSheet open={showContacts} title="Kontak Wallet" onClose={() => setShowContacts(false)}>
-        <div className="space-y-4">
-          <div className="space-y-2 p-3.5 rounded-xl bg-vault-card border border-vault-border">
-            <div className="text-xs font-semibold text-vault-text">Tambah Kontak Baru</div>
             <input
               value={contactName}
               onChange={(e) => setContactName(e.target.value)}
-              placeholder="Nama kontak"
+              maxLength={60}
+              placeholder="Nama kontak (mis: Budi / Pengirim Utama)"
               className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
             />
             <input
@@ -704,14 +812,16 @@ export const WalletScreen: React.FC<{
             <input
               value={contactNote}
               onChange={(e) => setContactNote(e.target.value)}
+              maxLength={160}
               placeholder="Catatan opsional"
               className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
             />
             <button
               type="button"
               onClick={() => {
-                const res = v.saveContact(0, contactName, contactAddr, contactNote);
+                const res = v.saveContact(editingContactId, contactName, contactAddr, contactNote);
                 if (res.ok) {
+                  setEditingContactId(0);
                   setContactName('');
                   setContactAddr('');
                   setContactNote('');
@@ -719,7 +829,7 @@ export const WalletScreen: React.FC<{
               }}
               className="w-full py-2 rounded-lg bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
             >
-              Simpan Kontak
+              {editingContactId > 0 ? 'Perbarui Kontak' : 'Simpan Kontak'}
             </button>
           </div>
           <div className="space-y-2 max-h-60 overflow-y-auto">
@@ -729,15 +839,28 @@ export const WalletScreen: React.FC<{
               v.contacts.map((c) => (
                 <div key={c.id} className="p-3 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-vault-text">{c.name}</div>
+                    <div className="text-sm font-semibold text-vault-text truncate">{c.name}</div>
                     <div className="text-[11px] font-mono text-vault-text-secondary truncate">{c.address}</div>
+                    {c.note && <div className="text-[11px] text-vault-text-tertiary truncate mt-0.5">{c.note}</div>}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <CopyInlineButton value={c.address} label="Salin" onCopied={v.emitToast} />
                     <button
                       type="button"
+                      onClick={() => {
+                        setEditingContactId(c.id);
+                        setContactName(c.name);
+                        setContactAddr(c.address);
+                        setContactNote(c.note);
+                      }}
+                      className="text-xs text-nem-cyan px-1.5 py-1 hover:underline cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => v.deleteContact(c.id)}
-                      className="text-xs text-vault-error px-2 py-1 hover:underline cursor-pointer"
+                      className="text-xs text-vault-error px-1.5 py-1 hover:underline cursor-pointer"
                     >
                       Hapus
                     </button>

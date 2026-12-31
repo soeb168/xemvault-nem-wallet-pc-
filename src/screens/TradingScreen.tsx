@@ -450,7 +450,7 @@ export const TradingScreen: React.FC = () => {
                   className="w-full px-3 py-2.5 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
                 />
                 {isQuoteMarketBuy && (
-                  <p className="text-[11px] text-nem-amber leading-snug">
+                  <p className="text-[11px] text-nem-gold leading-snug">
                     {meta.label} Market Buy memakai nominal <strong>{quote}</strong> (bukan {base})
                     {minAmt > 0 ? `. Minimal ${minAmt} ${quote}.` : '.'}
                   </p>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RefreshCw, Radar, Plus, Trash2, Shield, CheckCircle2 } from 'lucide-react';
+import { RefreshCw, Radar, Plus, Trash2, Shield, CheckCircle2, Zap } from 'lucide-react';
 import type { NemNetworkId } from '../core/types.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
@@ -78,15 +78,36 @@ export const NodesScreen: React.FC = () => {
               Sumber: soeb168.github.io/ScanXemVault ↗
             </a>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-vault-text cursor-pointer bg-vault-surface/90 px-3 py-1.5 rounded-xl border border-vault-border">
-            <input
-              type="checkbox"
-              checked={v.preferences.autoNodeEnabled}
-              onChange={(e) => v.toggleAutoNode(e.target.checked)}
-              className="accent-nem-teal"
-            />
-            <span>Auto-Select Node</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-vault-text cursor-pointer bg-vault-surface/90 px-3 py-1.5 rounded-xl border border-vault-border">
+              <input
+                type="checkbox"
+                checked={v.preferences.autoNodeEnabled}
+                onChange={(e) => v.toggleAutoNode(e.target.checked)}
+                className="accent-nem-teal"
+              />
+              <span>Auto-Select Node</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-nem-teal cursor-pointer bg-nem-teal-dark/70 px-3 py-1.5 rounded-xl border border-nem-teal/40">
+              <input
+                type="checkbox"
+                checked={v.preferences.autoFollowSupernode}
+                onChange={(e) => v.toggleAutoFollowSupernode(e.target.checked)}
+                className="accent-nem-teal"
+              />
+              <Zap className="w-3.5 h-3.5" />
+              <span>Auto Ikut Supernode</span>
+            </label>
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={() => void v.autoJoinBestSupernode(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-nem-teal text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>Ikuti Terbaik</span>
+            </button>
+          </div>
         </div>
       </div>
 

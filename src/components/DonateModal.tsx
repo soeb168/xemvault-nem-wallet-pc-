@@ -14,7 +14,7 @@ export const DonateModal: React.FC<{
     onClose={onClose}
   >
     <div className="space-y-4">
-      <div className="relative rounded-2xl overflow-hidden border border-nem-amber/30 h-28">
+      <div className="relative rounded-2xl overflow-hidden border border-nem-gold/30 h-28">
         <img src="/assets/warm_coffee.jpg" alt="Kopi hangat" className="w-full h-full object-cover" />
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent flex items-end p-3">
           <p className="text-xs font-medium text-white">

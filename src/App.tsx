@@ -4,7 +4,6 @@ import {
   Server,
   CandlestickChart,
   ArrowLeftRight,
-  ArrowRight,
   Compass,
   ShieldCheck,
   Settings,
@@ -14,7 +13,7 @@ import {
   AlertTriangle,
   Bitcoin,
   Dices,
-  Coins,
+  Activity,
 } from 'lucide-react';
 import { useVault } from './core/store/vaultStore.tsx';
 import { APP_VERSION } from './core/types.ts';
@@ -29,8 +28,6 @@ import { SecurityAuditScreen } from './screens/SecurityAuditScreen.tsx';
 import { PayoutScreen } from './screens/PayoutScreen.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
 import { GameScreen } from './screens/GameScreen.tsx';
-import { XymWalletScreen } from './screens/XymWalletScreen.tsx';
-import { SwapXymXemScreen } from './screens/SwapXymXemScreen.tsx';
 import { ComingSoonScreen, type ComingSoonFeatureId } from './screens/ComingSoonScreen.tsx';
 import { WalletLockGate } from './components/WalletLockGate.tsx';
 import { DonateModal } from './components/DonateModal.tsx';
@@ -55,7 +52,6 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<MainTab>('wallet');
   const [transferSub, setTransferSub] = useState<number>(0);
   const [subScreen, setSubScreen] = useState<SubScreen>(null);
-  const [swapSenderXym, setSwapSenderXym] = useState<string>('');
   const [donateOpen, setDonateOpen] = useState(false);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const lockInitRef = useRef(false);
@@ -212,31 +208,6 @@ export const App: React.FC = () => {
     if (subScreen === 'game') {
       return <GameScreen onBack={() => setSubScreen(null)} onOpenDonate={() => setDonateOpen(true)} />;
     }
-    if (subScreen === 'xym-wallet') {
-      return (
-        <XymWalletScreen
-          onBack={() => setSubScreen(null)}
-          onOpenSwap={(senderAddr) => {
-            setSwapSenderXym(senderAddr || '');
-            setSubScreen('swap-xym-xem');
-          }}
-          onNotify={emitToast}
-        />
-      );
-    }
-    if (subScreen === 'swap-xym-xem') {
-      return (
-        <SwapXymXemScreen
-          initialSenderXym={swapSenderXym}
-          onBack={() => setSubScreen(null)}
-          onOpenTrading={() => {
-            setSubScreen(null);
-            setTab('trading');
-          }}
-          onNotify={emitToast}
-        />
-      );
-    }
     if (subScreen === 'btc-wallet' || subScreen === 'casino') {
       return (
         <ComingSoonScreen
@@ -328,11 +299,21 @@ export const App: React.FC = () => {
           })}
 
           <div className="pt-4 mt-4 border-t border-vault-border space-y-1">
+            <button
+              type="button"
+              onClick={() => setSubScreen('payout')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                subScreen === 'payout'
+                  ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                  : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+              }`}
+            >
+              <Activity className="w-4 h-4 shrink-0" />
+              <span className="truncate">Supernode & Payout</span>
+            </button>
             {(
               [
                 { id: 'btc-wallet', label: 'Wallet BTC', icon: Bitcoin },
-                { id: 'xym-wallet', label: 'Wallet XYM', icon: Coins },
-                { id: 'swap-xym-xem', label: 'Swap XYM → XEM', icon: ArrowRight },
                 { id: 'casino', label: 'Kasino XEM', icon: Dices },
                 { id: 'game', label: 'Game', icon: Gamepad2 },
               ] as Array<{ id: SubScreen; label: string; icon: React.ComponentType<{ className?: string }> }>

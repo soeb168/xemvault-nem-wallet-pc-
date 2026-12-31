@@ -34,6 +34,7 @@ const STORAGE_KEY = 'xemvault_state_v1';
 
 const DEFAULT_PREFS: VaultPreferences = {
   autoNodeEnabled: true,
+  autoFollowSupernode: true,
   selectedNetwork: 'MAINNET',
   activeNodeUrl: NEM_DEFAULT_MAINNET_URL,
   defaultNodeUrl: NEM_DEFAULT_MAINNET_URL,
@@ -211,6 +212,8 @@ interface VaultContextValue {
   refreshMarketPrices: (silent?: boolean) => Promise<void>;
   selectNetwork: (network: NemNetworkId) => void;
   toggleAutoNode: (enabled: boolean) => void;
+  toggleAutoFollowSupernode: (enabled: boolean) => void;
+  autoJoinBestSupernode: (silent?: boolean) => Promise<{ ok: boolean; message: string }>;
   selectNode: (url: string) => void;
   addCustomNode: (name: string, url: string, network: NemNetworkId) => Promise<{ ok: boolean; message: string }>;
   deleteCustomNode: (url: string) => void;
@@ -246,10 +249,16 @@ interface VaultContextValue {
   saveContact: (id: number, name: string, address: string, note: string) => { ok: boolean; message: string };
   deleteContact: (id: number) => void;
 
-  addPayoutRule: (nodeUrl: string, nodeName: string, payoutAddress: string, minXem: number, endpointUrl: string) => void;
+  addPayoutRule: (
+    nodeUrl: string,
+    nodeName: string,
+    payoutAddress: string,
+    minXem: number,
+    endpointUrl: string,
+  ) => { ok: boolean; message: string; id?: number };
   togglePayoutAutoSync: (id: number, enabled: boolean) => void;
   deletePayoutRule: (id: number) => void;
-  syncPayoutRulesNow: () => Promise<void>;
+  syncPayoutRulesNow: (targetRuleId?: number, silent?: boolean) => Promise<void>;
   toggleParallelSync: (enabled: boolean) => void;
   setSyncIntervalSeconds: (sec: number) => void;
 
@@ -596,9 +605,12 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         chosenUrl = onlineOnes[0].url;
       }
 
-      setState((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) => {
+      let autoRuleToCheck: number | null = null;
+      const shouldAutoFollow = Boolean(current.preferences.autoFollowSupernode);
+      const bestProbe = onlineOnes[0];
+
+      setState((prev) => {
+        const nextNodes = prev.nodes.map((n) => {
           const r = mapByUrl.get(n.url);
           if (!r) return n;
           return {
@@ -611,17 +623,87 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             statusMessage: r.statusMessage,
             isTls: r.isTls,
           };
-        }),
-        preferences: {
-          ...prev.preferences,
-          activeNodeUrl: chosenUrl,
-          lastGlobalSyncMs: now,
-        },
-      }));
+        });
+
+        let nextRules = prev.payoutRules;
+        const walletForRule = prev.wallets.find((w) => w.isActive) || prev.wallets[0];
+        if (shouldAutoFollow && bestProbe && walletForRule) {
+          const matchedNode = nextNodes.find((n) => n.url === bestProbe.url);
+          const cleanName = `${matchedNode?.name || bestProbe.nodeIdentityName || new URL(bestProbe.url).hostname} (Auto)`;
+          const heightTxt = bestProbe.blockHeight > 0 ? ` · Blok #${bestProbe.blockHeight.toLocaleString()}` : '';
+          const statusLabel = `Online · ${bestProbe.latencyMs}ms${heightTxt}`;
+          const existingAuto = prev.payoutRules.find((r) => r.isAutoFollowed);
+          if (existingAuto) {
+            autoRuleToCheck = existingAuto.id;
+            nextRules = prev.payoutRules.map((r) =>
+              r.id === existingAuto.id
+                ? {
+                    ...r,
+                    nodeUrl: bestProbe.url,
+                    nodeName: cleanName,
+                    payoutAddress: walletForRule.address,
+                    autoSyncEnabled: true,
+                    lastPingCode: 200,
+                    lastPingLatencyMs: bestProbe.latencyMs,
+                    lastCheckedMs: now,
+                    statusLabel,
+                  }
+                : r,
+            );
+          } else {
+            const nextId = (prev.payoutRules.reduce((m, r) => Math.max(m, r.id), 0) || 0) + 1;
+            autoRuleToCheck = nextId;
+            nextRules = [
+              {
+                id: nextId,
+                nodeUrl: bestProbe.url,
+                nodeName: cleanName,
+                payoutAddress: walletForRule.address,
+                minThresholdMicro: 10_000_000,
+                syncIntervalMinutes: 15,
+                payoutEndpointUrl: '',
+                autoSyncEnabled: true,
+                lastPingCode: 200,
+                lastPingLatencyMs: bestProbe.latencyMs,
+                lastCheckedMs: now,
+                statusLabel,
+                trackedRewardMicro: 0,
+                isAutoFollowed: true,
+              },
+              ...prev.payoutRules,
+            ];
+          }
+        }
+
+        return {
+          ...prev,
+          nodes: nextNodes,
+          payoutRules: nextRules,
+          preferences: {
+            ...prev.preferences,
+            activeNodeUrl: chosenUrl,
+            lastGlobalSyncMs: now,
+          },
+        };
+      });
 
       const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
       if (wallet && onlineOnes.length > 0) {
         await syncWalletFromNode(chosenUrl, wallet);
+      }
+
+      if (autoRuleToCheck && bestProbe && wallet) {
+        try {
+          const harvests = await NemNisClient.getHarvests(bestProbe.url, wallet.address);
+          const totalFee = harvests.reduce((sum, h) => sum + Math.max(0, Number(h.totalFee || 0)), 0);
+          const targetId = autoRuleToCheck;
+          setState((prev) => ({
+            ...prev,
+            payoutRules: prev.payoutRules.map((r) => (r.id === targetId ? { ...r, trackedRewardMicro: totalFee } : r)),
+          }));
+        } catch {
+          // keep previous trackedRewardMicro
+        }
       }
 
       if (onlineOnes.length > 0) {
@@ -692,6 +774,122 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const toggleAutoNode = useCallback((enabled: boolean) => {
     updatePrefs({ autoNodeEnabled: enabled });
   }, [updatePrefs]);
+
+  const autoJoinBestSupernode = useCallback(async (silent = false) => {
+    const current = stateRef.current;
+    const net = current.preferences.selectedNetwork;
+    const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
+    let onlineNodes = current.nodes
+      .filter((n) => n.network === net && n.online)
+      .sort((a, b) => {
+        if (a.isTls !== b.isTls) return Number(b.isTls) - Number(a.isTls);
+        if (b.blockHeight !== a.blockHeight) return b.blockHeight - a.blockHeight;
+        return (a.latencyMs || 99999) - (b.latencyMs || 99999);
+      });
+
+    if (!onlineNodes.length) {
+      await scanNodesAndSync(true);
+      const refreshed = stateRef.current;
+      onlineNodes = refreshed.nodes
+        .filter((n) => n.network === refreshed.preferences.selectedNetwork && n.online)
+        .sort((a, b) => {
+          if (a.isTls !== b.isTls) return Number(b.isTls) - Number(a.isTls);
+          if (b.blockHeight !== a.blockHeight) return b.blockHeight - a.blockHeight;
+          return (a.latencyMs || 99999) - (b.latencyMs || 99999);
+        });
+    }
+
+    const best = onlineNodes[0];
+    if (!best) {
+      const msg = 'Belum ada supernode online yang merespon saat ini.';
+      if (!silent) emitToast(msg);
+      return { ok: false, message: msg };
+    }
+
+    const now = Date.now();
+    const labelName = `${best.name} (Auto)`;
+    const heightTxt = best.blockHeight > 0 ? ` · Blok #${best.blockHeight.toLocaleString()}` : '';
+    const statusLabel = `Online · ${best.latencyMs}ms${heightTxt}`;
+    let trackedRewardMicro = 0;
+
+    if (wallet) {
+      try {
+        const harvests = await NemNisClient.getHarvests(best.url, wallet.address);
+        trackedRewardMicro = harvests.reduce((sum, h) => sum + Math.max(0, Number(h.totalFee || 0)), 0);
+      } catch {
+        // leave reward as 0 if harvest history cannot be loaded right now
+      }
+    }
+
+    setState((prev) => {
+      const nextPrefs = {
+        ...prev.preferences,
+        autoFollowSupernode: true,
+        autoNodeEnabled: true,
+        activeNodeUrl: best.url,
+      };
+      const w = prev.wallets.find((x) => x.isActive) || prev.wallets[0];
+      if (!w) {
+        return { ...prev, preferences: nextPrefs };
+      }
+      const existingAuto = prev.payoutRules.find((r) => r.isAutoFollowed);
+      let nextRules = prev.payoutRules;
+      if (existingAuto) {
+        nextRules = prev.payoutRules.map((r) =>
+          r.id === existingAuto.id
+            ? {
+                ...r,
+                nodeUrl: best.url,
+                nodeName: labelName,
+                payoutAddress: w.address,
+                autoSyncEnabled: true,
+                lastPingCode: 200,
+                lastPingLatencyMs: best.latencyMs,
+                lastCheckedMs: now,
+                statusLabel,
+                trackedRewardMicro: trackedRewardMicro || r.trackedRewardMicro,
+              }
+            : r,
+        );
+      } else {
+        const nextId = (prev.payoutRules.reduce((m, r) => Math.max(m, r.id), 0) || 0) + 1;
+        nextRules = [
+          {
+            id: nextId,
+            nodeUrl: best.url,
+            nodeName: labelName,
+            payoutAddress: w.address,
+            minThresholdMicro: 10_000_000,
+            syncIntervalMinutes: 15,
+            payoutEndpointUrl: '',
+            autoSyncEnabled: true,
+            lastPingCode: 200,
+            lastPingLatencyMs: best.latencyMs,
+            lastCheckedMs: now,
+            statusLabel,
+            trackedRewardMicro,
+            isAutoFollowed: true,
+          },
+          ...prev.payoutRules,
+        ];
+      }
+      return { ...prev, preferences: nextPrefs, payoutRules: nextRules };
+    });
+
+    const msg = `Auto ikut supernode: ${best.name} (${best.latencyMs}ms)`;
+    if (!silent) emitToast(msg);
+    return { ok: true, message: msg };
+  }, [emitToast, scanNodesAndSync]);
+
+  const toggleAutoFollowSupernode = useCallback((enabled: boolean) => {
+    updatePrefs({ autoFollowSupernode: enabled, ...(enabled ? { autoNodeEnabled: true } : {}) });
+    if (enabled) {
+      emitToast('Auto Ikut Supernode diaktifkan — mencari node terbaik…');
+      void autoJoinBestSupernode(false);
+    } else {
+      emitToast('Auto Ikut Supernode dijeda');
+    }
+  }, [autoJoinBestSupernode, emitToast, updatePrefs]);
 
   const selectNode = useCallback((url: string) => {
     updatePrefs({ activeNodeUrl: url, autoNodeEnabled: false });
@@ -985,26 +1183,40 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const saveContact = useCallback((id: number, name: string, rawAddr: string, note: string) => {
-    const cleanName = name.trim();
+    const cleanName = name.trim().slice(0, 60);
+    const cleanNote = note.trim().slice(0, 160);
     const cleanAddr = NemAddressValidator.normalizeAddress(rawAddr);
     const net = NemAddressValidator.detectNetwork(cleanAddr);
     if (!cleanName) return { ok: false, message: 'Nama kontak wajib diisi.' };
     if (!net) return { ok: false, message: 'Alamat NEM tidak valid (40 karakter Base32).' };
+    let updatedExisting = id > 0;
     setState((prev) => {
       if (id > 0) {
         return {
           ...prev,
-          contacts: prev.contacts.map((c) => (c.id === id ? { ...c, name: cleanName, address: cleanAddr, network: net, note: note.trim() } : c)),
+          contacts: prev.contacts.map((c) =>
+            c.id === id ? { ...c, name: cleanName, address: cleanAddr, network: net, note: cleanNote } : c,
+          ),
+        };
+      }
+      const existing = prev.contacts.find((c) => NemAddressValidator.normalizeAddress(c.address) === cleanAddr);
+      if (existing) {
+        updatedExisting = true;
+        return {
+          ...prev,
+          contacts: prev.contacts.map((c) =>
+            c.id === existing.id ? { ...c, name: cleanName, network: net, note: cleanNote || c.note } : c,
+          ),
         };
       }
       const nextId = (prev.contacts.reduce((m, c) => Math.max(m, c.id), 0) || 0) + 1;
       return {
         ...prev,
-        contacts: [...prev.contacts, { id: nextId, name: cleanName, address: cleanAddr, network: net, note: note.trim(), createdAtMs: Date.now() }],
+        contacts: [...prev.contacts, { id: nextId, name: cleanName, address: cleanAddr, network: net, note: cleanNote, createdAtMs: Date.now() }],
       };
     });
-    emitToast(id > 0 ? 'Kontak diperbarui' : 'Kontak disimpan');
-    return { ok: true, message: 'Kontak tersimpan' };
+    emitToast(updatedExisting ? `Kontak "${cleanName}" diperbarui` : `Kontak "${cleanName}" disimpan`);
+    return { ok: true, message: updatedExisting ? 'Kontak diperbarui' : 'Kontak tersimpan' };
   }, [emitToast]);
 
   const deleteContact = useCallback((id: number) => {
@@ -1014,26 +1226,52 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const addPayoutRule = useCallback(
     (nodeUrl: string, nodeName: string, payoutAddress: string, minXem: number, endpointUrl: string) => {
-      setState((prev) => {
-        const nextId = (prev.payoutRules.reduce((m, r) => Math.max(m, r.id), 0) || 0) + 1;
-        const rule: PayoutRuleEntity = {
-          id: nextId,
-          nodeUrl,
-          nodeName: nodeName || nodeUrl,
-          payoutAddress: NemAddressValidator.normalizeAddress(payoutAddress),
-          minThresholdMicro: Math.max(100_000, Math.round(minXem * 1_000_000)),
-          syncIntervalMinutes: 15,
-          payoutEndpointUrl: endpointUrl.trim(),
-          autoSyncEnabled: true,
-          lastPingCode: 0,
-          lastPingLatencyMs: 0,
-          lastCheckedMs: 0,
-          statusLabel: 'Siap dipindai',
-          trackedRewardMicro: 0,
-        };
-        return { ...prev, payoutRules: [...prev.payoutRules, rule] };
-      });
-      emitToast('Aturan monitor payout ditambahkan');
+      const cleanAddr = NemAddressValidator.normalizeAddress(payoutAddress);
+      if (!NemAddressValidator.detectNetwork(cleanAddr)) {
+        const msg = 'Alamat payout NEM tidak valid (40 karakter Base32).';
+        emitToast(msg);
+        return { ok: false, message: msg };
+      }
+
+      let safeNodeUrl = '';
+      try {
+        safeNodeUrl = NemAddressValidator.validateNodeUrl(nodeUrl);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'URL supernode NIS1 tidak valid.';
+        emitToast(msg);
+        return { ok: false, message: msg };
+      }
+
+      let safeEndpointUrl = '';
+      if (endpointUrl.trim()) {
+        try {
+          safeEndpointUrl = NemAddressValidator.validateNodeUrl(endpointUrl.trim());
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'URL endpoint payout tidak valid.';
+          emitToast(msg);
+          return { ok: false, message: msg };
+        }
+      }
+
+      const nextId = (stateRef.current.payoutRules.reduce((m, r) => Math.max(m, r.id), 0) || 0) + 1;
+      const rule: PayoutRuleEntity = {
+        id: nextId,
+        nodeUrl: safeNodeUrl,
+        nodeName: nodeName.trim() || new URL(safeNodeUrl).hostname,
+        payoutAddress: cleanAddr,
+        minThresholdMicro: Math.max(100_000, Math.round((Number.isFinite(minXem) ? minXem : 1) * 1_000_000)),
+        syncIntervalMinutes: 15,
+        payoutEndpointUrl: safeEndpointUrl,
+        autoSyncEnabled: true,
+        lastPingCode: 0,
+        lastPingLatencyMs: 0,
+        lastCheckedMs: 0,
+        statusLabel: 'Memeriksa…',
+        trackedRewardMicro: 0,
+      };
+      setState((prev) => ({ ...prev, payoutRules: [...prev.payoutRules, rule] }));
+      emitToast('Aturan monitor supernode & payout ditambahkan');
+      return { ok: true, message: 'Aturan berhasil ditambahkan', id: nextId };
     },
     [emitToast],
   );
@@ -1050,32 +1288,92 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     emitToast('Aturan payout dihapus');
   }, [emitToast]);
 
-  const syncPayoutRulesNow = useCallback(async () => {
-    const rules = stateRef.current.payoutRules;
-    if (!rules.length) {
-      emitToast('Belum ada aturan payout untuk disinkronkan.');
-      return;
-    }
-    const updated = await Promise.all(
-      rules.map(async (r) => {
-        try {
-          const pingUrl = r.payoutEndpointUrl || r.nodeUrl;
-          const ping = await NemNisClient.pingPayoutEndpoint(pingUrl);
+  const syncPayoutRulesNow = useCallback(
+    async (targetRuleId?: number, silent = false) => {
+      const current = stateRef.current;
+      const rules =
+        typeof targetRuleId === 'number'
+          ? current.payoutRules.filter((r) => r.id === targetRuleId)
+          : current.payoutRules;
+      if (!rules.length) {
+        if (!silent) emitToast('Belum ada aturan supernode/payout untuk disinkronkan.');
+        return;
+      }
+
+      const fallbackNode =
+        current.nodes.find((n) => n.url === current.preferences.activeNodeUrl && n.online)?.url ||
+        current.nodes.find((n) => n.network === current.preferences.selectedNetwork && n.online)?.url ||
+        '';
+
+      const results = await Promise.all(
+        rules.map(async (r): Promise<PayoutRuleEntity> => {
+          const checkedAt = Date.now();
+          let pingCode = 0;
+          let latencyMs = 0;
+          let statusLabel = 'Offline / Tidak terjangkau';
+          let trackedRewardMicro = r.trackedRewardMicro;
+
+          try {
+            if (r.payoutEndpointUrl) {
+              const ping = await NemNisClient.pingPayoutEndpoint(r.payoutEndpointUrl);
+              pingCode = ping.code;
+              latencyMs = ping.latencyMs;
+              statusLabel =
+                ping.code >= 200 && ping.code < 400
+                  ? `Online (${ping.latencyMs}ms · HTTP ${ping.code})`
+                  : `HTTP ${ping.code} (${ping.latencyMs}ms)`;
+            } else {
+              const probe = await NemNisClient.probeNode(r.nodeUrl);
+              latencyMs = probe.latencyMs;
+              if (probe.online) {
+                pingCode = 200;
+                const heightTxt = probe.blockHeight > 0 ? ` · Blok #${probe.blockHeight.toLocaleString()}` : '';
+                statusLabel = `Online · ${probe.latencyMs}ms${heightTxt}`;
+              } else {
+                pingCode = 0;
+                statusLabel = probe.statusMessage ? `Offline (${probe.statusMessage})` : 'Offline';
+              }
+            }
+          } catch (err) {
+            pingCode = 0;
+            statusLabel = err instanceof Error ? err.message.slice(0, 48) : 'Tidak terjangkau';
+          }
+
+          // Fetch real harvested block fees for payout address (supernode node first, fallback active node)
+          const harvestNode = pingCode >= 200 && pingCode < 400 && !r.payoutEndpointUrl ? r.nodeUrl : fallbackNode || r.nodeUrl;
+          if (harvestNode && NemAddressValidator.detectNetwork(r.payoutAddress)) {
+            try {
+              const harvests = await NemNisClient.getHarvests(harvestNode, r.payoutAddress);
+              trackedRewardMicro = harvests.reduce((sum, h) => sum + Math.max(0, Number(h.totalFee || 0)), 0);
+            } catch {
+              // keep previous trackedRewardMicro when harvest endpoint is temporarily unreachable
+            }
+          }
+
           return {
             ...r,
-            lastPingCode: ping.code,
-            lastPingLatencyMs: ping.latencyMs,
-            lastCheckedMs: Date.now(),
-            statusLabel: ping.code >= 200 && ping.code < 400 ? `Online (${ping.latencyMs}ms)` : `HTTP ${ping.code}`,
+            lastPingCode: pingCode,
+            lastPingLatencyMs: latencyMs,
+            lastCheckedMs: checkedAt,
+            statusLabel,
+            trackedRewardMicro,
           };
-        } catch {
-          return { ...r, lastCheckedMs: Date.now(), statusLabel: 'Tidak terjangkau' };
-        }
-      }),
-    );
-    setState((prev) => ({ ...prev, payoutRules: updated }));
-    emitToast('Status aturan payout diperbarui');
-  }, [emitToast]);
+        }),
+      );
+
+      const resultById = new Map(results.map((r) => [r.id, r]));
+      setState((prev) => ({
+        ...prev,
+        payoutRules: prev.payoutRules.map((r) => resultById.get(r.id) || r),
+      }));
+
+      if (!silent) {
+        const onlineCount = results.filter((r) => r.lastPingCode >= 200 && r.lastPingCode < 400).length;
+        emitToast(`Supernode diperiksa: ${onlineCount}/${results.length} online`);
+      }
+    },
+    [emitToast],
+  );
 
   const toggleParallelSync = useCallback((enabled: boolean) => updatePrefs({ highSpeedParallelSync: enabled }), [updatePrefs]);
   const setSyncIntervalSeconds = useCallback((sec: number) => updatePrefs({ syncIntervalSeconds: Math.max(15, Math.min(3600, sec)) }), [updatePrefs]);
@@ -1257,7 +1555,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [isHydrated, checkForAppUpdate, refreshMarketPrices, runDeepSecurityAudit, scanNodesAndSync]);
 
-  // Periodic background wallet sync for live incoming/outgoing coin sound notifications
+  // Periodic background wallet & supernode payout auto-sync
   useEffect(() => {
     if (!isHydrated) return;
     const intervalSec = Math.max(30, Math.min(3600, state.preferences.syncIntervalSeconds || 60));
@@ -1270,9 +1568,17 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (wallet && node) {
         void syncWalletFromNode(node.url, wallet);
       }
+      const now = Date.now();
+      for (const rule of current.payoutRules) {
+        if (!rule.autoSyncEnabled) continue;
+        const minWaitMs = Math.max(intervalSec, 60) * 1000;
+        if (!rule.lastCheckedMs || now - rule.lastCheckedMs >= minWaitMs) {
+          void syncPayoutRulesNow(rule.id, true);
+        }
+      }
     }, intervalSec * 1000);
     return () => window.clearInterval(timer);
-  }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode]);
+  }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode, syncPayoutRulesNow]);
 
   const value: VaultContextValue = {
     preferences: state.preferences,
@@ -1305,6 +1611,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     refreshMarketPrices,
     selectNetwork,
     toggleAutoNode,
+    toggleAutoFollowSupernode,
+    autoJoinBestSupernode,
     selectNode,
     addCustomNode,
     deleteCustomNode,
