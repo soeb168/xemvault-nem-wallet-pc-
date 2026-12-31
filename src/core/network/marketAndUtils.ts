@@ -112,7 +112,7 @@ export async function submitContactSheet(params: {
     return {
       kind: 'browser',
       url,
-      message: 'Link docs.google.com dibuka di browser. Untuk simpan otomatis ke Google Sheet, gunakan URL Apps Script.',
+      message: 'Tautan pesan dibuka di browser. Untuk pengiriman langsung dari aplikasi, gunakan URL layanan penerima pesan HTTPS.',
     };
   }
   const resp = await fetch('/api/contact/submit', {
@@ -133,9 +133,9 @@ export async function submitContactSheet(params: {
   });
   const data = (await resp.json()) as { ok?: boolean; error?: string; body?: string };
   if (!resp.ok || data.ok === false) {
-    throw new Error(data.error || 'Server menolak permintaan webhook.');
+    throw new Error(data.error || 'Server menolak pengiriman pesan.');
   }
-  return { kind: 'sent', message: 'Pesan terkirim ke Google Sheet Anda.' };
+  return { kind: 'sent', message: 'Pesan Anda berhasil dikirim ke pemilik XemVault.' };
 }
 
 export async function generateQrDataUrl(text: string, width = 280): Promise<string> {

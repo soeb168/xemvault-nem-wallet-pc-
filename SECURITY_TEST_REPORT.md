@@ -1,11 +1,10 @@
-# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.3.0
+# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.6.0
 
-> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis sebelum kode diunggah ke GitHub dan dibungkus menjadi file `.exe` desktop.
+> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v1.6.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
 
-- **Tanggal Uji**: 30 Desember 2026
+- **Tanggal Uji**: 31 Desember 2026
 - **Skrip Uji**: `npx tsx scripts/security-check.ts`
-- **Audit Dependensi**: `bun audit` (246 paket diperiksa)
-- **Ringkasan Hasil**: **16/16 Lulus (0 Gagal)** · **0 Kerentanan Dependensi** · **0 Pola Malware/Injeksi di 36 File Sumber**
+- **Ringkasan Hasil**: **19/19 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 41 File Sumber** · **0 Pola Berbahaya di 40 File UI**
 
 ---
 
@@ -29,6 +28,9 @@
 | `STORE-01` | Penyimpanan Lokal | Enkripsi penuh AES-256-GCM, *non-extractable* keystore (IndexedDB) & `.gitignore` ketat | **PASS** | Envelope=`true`, Tamper ditolak=`true`, Non-extractable IDB=`true`, `.gitignore`=`true` |
 | `SWAP-01` | Menu Swap | Arah swap dikunci satu arah hanya **XYM ke XEM** | **PASS** | Satu arah `XYM → XEM`=`true` |
 | `EXE-01` | Build Windows EXE | Hardening Electron & gerbang uji keamanan pada workflow GitHub Actions | **PASS** | Electron guards=`true`, Workflow gate & SHA-256=`true` |
+| `BIP39-01` | Frasa Kata BIP-39 | Generator 12/24 kata, checksum, deterministik, isolasi passphrase & indeks | **PASS** | 12w/24w OK=`true`, Invalid ditolak=`true`, Isolasi=`true` |
+| `HARDEN-01` | Penguatan Menyeluruh | DNS rebinding guard, batas respons, path traversal, QR bounds, URL GitHub & cooldown lock | **PASS** | Semua 8/8 pemeriksaan aktif=`true` |
+| `PQ-02` | Cadangan Kuantum V2 | Segel & pulihkan amplop ML-KEM-1024 + ML-DSA-65 + AES-256-GCM + PBKDF2 | **PASS** | Round-trip=`true`, Tamper CT & DSA ditolak=`true` |
 
 ## 2. Penguatan Keamanan Terbaru (`server.ts` & Client)
 
@@ -48,12 +50,15 @@
 - Paket diperiksa: **246 paket**
 - Hasil: **No vulnerabilities found (0 kerentanan diketahui)**
 
-## 4. Ringkasan Pembaruan Aplikasi
+## 4. Ringkasan Pembaruan Rilis v1.6.0
 
-- **Ukuran Layar Dompet (Full / Sedang / Kecil)**: Mengatur skala font dan bingkai **seluruh layar dompet** (termasuk sidebar, konten utama, dan navigasi bawah). Pada mode **Kecil**, tampilan dompet berubah menjadi bingkai ponsel ringkas terpusat (`430px`).
-- **Menu Akan Datang**: Menambahkan **Wallet BTC**, **Wallet XYM**, **Swap XYM ke XEM**, dan **Kasino XEM** (berdampingan dengan **Game**) di sidebar kiri dan kartu **Menu Ekosistem — Akan Datang** di Beranda.
-- **Trading 6 Bursa**: Dukungan REST API **Poloniex**, **Gate.io**, **Coincheck**, **YoBit**, **Bitbns**, dan **Zaif** dengan penyimpanan API Key terenkripsi AES-256-GCM lokal.
-- **Menu PC ke HP dihapus** sesuai permintaan terbaru.
+- **Proxy Bursa Anti-`ECONNRESET` (Poloniex & 6 Bursa)**: `server.ts` menggunakan `node:https` dengan soket baru per percobaan, penguncian & rotasi IP publik terverifikasi, serta pembacaan respons terbatas di dalam *retry* otomatis (tanpa mengulang otomatis order `POST`/`DELETE` yang sudah terkirim).
+- **Perbaikan Bitbns (Ticker, Kedalaman, Trade & Candlestick)**: Data pasar Bitbns kini memakai endpoint publik resmi `bitbns.com` tanpa perlu API Key sehingga error `HTTP 403: invalid api key` tidak lagi menghalangi pemantauan harga maupun grafik.
+- **Kasino XEM — Lotere (BETA)**: Permainan lotere acak 5 angka (`crypto.getRandomValues`) dengan hash bukti SHA-256, riwayat undian lokal, tautan GitHub pemilik, dan slot dompet pemberi hadiah (BETA). Mode simulasi tanpa akses ke kunci privat.
+- **Peringatan Simpan Kata Pemulihan Offline**: Banner pengingat dengan tips **Ide Simpan Aman** di Beranda dan Manajemen Wallet.
+- **Menu Hubungi Kami**: Label disederhanakan menjadi **Hubungi Kami** dan dapat diakses dari sidebar, Beranda, serta Pengaturan.
+- **Menu Wallet BTC Dihapus** dari seluruh navigasi dan pratinjau.
+- **Ukuran Layar Dompet (Full / Sedang / Kecil)**: Mengatur skala font dan bingkai seluruh layar dompet.
 
 ## 5. Catatan Risiko & Checklist Sebelum Upload ke GitHub / Build `.exe`
 

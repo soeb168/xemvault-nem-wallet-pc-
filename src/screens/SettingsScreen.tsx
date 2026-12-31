@@ -33,7 +33,10 @@ import { APPS_SCRIPT_SNIPPET, submitContactSheet } from '../core/network/marketA
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { PatternGrid } from '../components/WalletLockGate.tsx';
 
-export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+export const SettingsScreen: React.FC<{
+  onBack: () => void;
+  initialModal?: null | 'contact';
+}> = ({ onBack, initialModal = null }) => {
   const {
     preferences,
     contacts,
@@ -57,7 +60,7 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
 
   const [modal, setModal] = useState<
     null | 'lang' | 'currency' | 'lock' | 'contacts' | 'about' | 'contact' | 'donate' | 'wipe'
-  >(null);
+  >(initialModal);
 
   // Language/Currency search
   const [search, setSearch] = useState('');
@@ -613,8 +616,8 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
             <div className="flex items-center gap-3">
               <Mail className="w-5 h-5 text-nem-gold" />
               <div>
-                <p className="text-sm font-semibold text-vault-text">Hubungi Kami (Google Sheet)</p>
-                <p className="text-xs text-vault-text-secondary">Kirim masukan lewat webhook Apps Script</p>
+                <p className="text-sm font-semibold text-vault-text">Hubungi Kami</p>
+                <p className="text-xs text-vault-text-secondary">Kirim pesan, saran, atau laporan bug ke pemilik dompet</p>
               </div>
             </div>
             <ChevronRight className="w-4 h-4 text-vault-text-tertiary" />
@@ -908,21 +911,10 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
       <ModalSheet
         open={modal === 'contact'}
         title="Hubungi Kami"
-        subtitle="Kirim pesan ke Google Sheet via webhook Apps Script."
+        subtitle="Kirim pesan langsung kepada pemilik dompet XemVault."
         onClose={() => setModal(null)}
       >
         <form onSubmit={handleSubmitContactUs} className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-xs text-vault-text-secondary block">URL Webhook Google Apps Script</label>
-            <input
-              type="url"
-              value={webhookUrl}
-              onChange={(e) => setWebhookUrl(e.target.value)}
-              placeholder="https://script.google.com/macros/s/…/exec"
-              required
-              className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
-            />
-          </div>
           <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
@@ -942,14 +934,19 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
           <textarea
             value={msgBody}
             onChange={(e) => setMsgBody(e.target.value)}
-            placeholder="Tulis pesan atau laporan bug…"
+            placeholder="Tulis pesan, pertanyaan, atau laporan bug…"
             rows={4}
             required
             className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
           />
+          {!webhookUrl.trim() && (
+            <p className="text-[11px] text-nem-gold bg-nem-gold-dark/30 border border-nem-gold/30 rounded-xl px-3 py-2">
+              Alamat penerima pesan belum diatur oleh pemilik. Silakan atur pada bagian Pengaturan Lanjutan di bawah atau hubungi lewat GitHub.
+            </p>
+          )}
           <button
             type="submit"
-            disabled={sendingMsg}
+            disabled={sendingMsg || !webhookUrl.trim()}
             className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs disabled:opacity-50 cursor-pointer"
           >
             {sendingMsg ? 'Mengirim…' : 'Kirim Pesan'}
@@ -957,9 +954,19 @@ export const SettingsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
 
           <details className="pt-2 border-t border-vault-border">
             <summary className="text-[11px] font-medium text-vault-text-tertiary cursor-pointer">
-              Lihat kode snippet Google Apps Script
+              Pengaturan penerima pesan (lanjutan · khusus pemilik)
             </summary>
             <div className="mt-2 space-y-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-vault-text-secondary block">URL Penerima Pesan (HTTPS)</label>
+                <input
+                  type="url"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/…/exec"
+                  className="w-full px-3 py-2 rounded-xl bg-vault-card border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+                />
+              </div>
               <pre className="p-2.5 rounded-lg bg-vault-bg border border-vault-border text-[10px] font-mono text-vault-text-secondary overflow-x-auto">
                 {APPS_SCRIPT_SNIPPET}
               </pre>

@@ -20,8 +20,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   Gamepad2,
-  Bitcoin,
   Dices,
+  Mail,
   QrCode,
   UserPlus,
 } from 'lucide-react';
@@ -34,11 +34,12 @@ import { priceInCurrency } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, VaultCard } from '../components/Common.tsx';
 import { AddWalletModal } from '../components/AddWalletModal.tsx';
 import { ExportWalletQrModal } from '../components/ExportWalletQrModal.tsx';
+import { OfflineBackupBanner } from '../components/OfflineBackupBanner.tsx';
 
 export const WalletScreen: React.FC<{
   onNavigateTab: (tab: 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem', transferSub?: number) => void;
   onOpenSubScreen: (
-    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | 'btc-wallet' | 'casino',
+    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | 'casino' | 'contact',
   ) => void;
   onOpenDonate: () => void;
   onLockNow: () => void;
@@ -381,16 +382,19 @@ export const WalletScreen: React.FC<{
         ))}
       </div>
 
-      {/* Ecosystem Menus (Coming Soon) */}
+      {/* Offline Recovery Phrase Security Reminder */}
+      <OfflineBackupBanner compact onOpenWallets={() => onOpenSubScreen('wallets')} />
+
+      {/* Ecosystem Menus */}
       <VaultCard className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-vault-text">Menu Ekosistem — Akan Datang</p>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-gold">Segera Hadir</span>
+          <p className="text-xs font-bold text-vault-text">Menu Ekosistem</p>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-gold">BETA</span>
         </div>
         <div className="grid grid-cols-2 gap-2">
           {([
-            { id: 'btc-wallet', label: 'Wallet BTC', sub: 'Bitcoin', status: 'Akan datang', icon: Bitcoin, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
-            { id: 'casino', label: 'Kasino XEM', sub: 'Hiburan', status: 'Akan datang', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
+            { id: 'casino', label: 'Kasino XEM', status: 'Lotere · BETA', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
+            { id: 'contact', label: 'Hubungi Kami', status: 'Kirim Pesan', icon: Mail, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
           ] as const).map((item) => {
             const Icon = item.icon;
             return (

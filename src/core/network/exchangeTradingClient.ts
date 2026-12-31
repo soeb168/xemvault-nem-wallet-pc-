@@ -708,40 +708,41 @@ export const ExchangeTradingClient = {
     if (exchange === 'BITBNS') {
       const apiKey = creds?.apiKey ? sanitizeCredValue(creds.apiKey) : '';
       let root: Record<string, Record<string, unknown>> | null = null;
-      if (apiKey) {
-        try {
-          root = (await proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/tickers`, 'GET', {
-            'X-BITBNS-APIKEY': apiKey,
-          })) as Record<string, Record<string, unknown>>;
-        } catch {
-          // Fall back to public keyless ticker feed below
+      // Primary: public keyless Bitbns ticker feed so invalid/expired API keys never block market viewing
+      try {
+        root = (await proxyFetch('https://bitbns.com/order/getTickerWithVolume')) as Record<
+          string,
+          Record<string, unknown>
+        >;
+      } catch {
+        // Fallback to keyed trade v1 endpoint only if an API key is provided
+        if (apiKey) {
+          try {
+            root = (await proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/tickers`, 'GET', {
+              'X-BITBNS-APIKEY': apiKey,
+            })) as Record<string, Record<string, unknown>>;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(buildBitbnsAuthHint(msg));
+          }
         }
       }
       if (!root) {
-        try {
-          root = (await proxyFetch('https://bitbns.com/order/getTickerWithVolume')) as Record<
-            string,
-            Record<string, unknown>
-          >;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(
-            apiKey
-              ? buildBitbnsAuthHint(msg)
-              : 'Bitbns membutuhkan API Key untuk feed /api/trade/v1/tickers atau akses publik sedang dibatasi. Hubungkan API Key Bitbns Anda.',
-          );
-        }
+        throw new Error('Gagal memuat ticker publik Bitbns. Coba muat ulang beberapa saat lagi.');
       }
       const obj = root?.[base] || root?.[base.toUpperCase()];
       if (!obj) throw new Error(`Aset ${base} tidak ditemukan di Bitbns`);
       const volObj = obj.volume as { volume?: unknown; max?: unknown; min?: unknown } | undefined;
+      const last = Number(obj.last_traded_price ?? 0);
+      const yesPrice = Number(obj.yes_price ?? last);
+      const chg = yesPrice > 0 ? (((last - yesPrice) / yesPrice) * 100).toFixed(2) : '0.00';
       return {
         exchange,
         symbol,
         lastPrice: String(obj.last_traded_price ?? '0'),
         high24h: String(volObj?.max ?? obj.lowest_sell_ask ?? obj.lowest_sell_bid ?? '0'),
         low24h: String(volObj?.min ?? obj.highest_buy_bid ?? '0'),
-        changePercent24h: '0.00',
+        changePercent24h: chg,
         quoteVolume24h: String(volObj?.volume ?? '0'),
       };
     }
@@ -883,9 +884,32 @@ export const ExchangeTradingClient = {
     }
 
     if (exchange === 'BITBNS') {
-      const apiKey = creds?.apiKey ? sanitizeCredValue(creds.apiKey) : '';
-      const bitbnsHeaders: Record<string, string> = apiKey ? { 'X-BITBNS-APIKEY': apiKey } : {};
+      const [, quote] = symbol.split('_');
+      // Primary: public keyless Bitbns orderbook (fixes HTTP 403 invalid api key on Kedalaman/Depth)
       try {
+        const pub = (await proxyFetch(
+          `https://bitbns.com/exchangeData/orderbook/?coin=${encodeURIComponent(base)}&market=${encodeURIComponent(quote || 'INR')}`,
+        )) as {
+          bids?: Array<[number | string, number | string]>;
+          asks?: Array<[number | string, number | string]>;
+        };
+        const bids = Array.isArray(pub?.bids) ? pub.bids : [];
+        const asks = Array.isArray(pub?.asks) ? pub.asks : [];
+        if (bids.length > 0 || asks.length > 0) {
+          return {
+            asks: asks.slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+            bids: bids.slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+          };
+        }
+      } catch {
+        // Fallback to keyed v1 endpoint below if API key exists
+      }
+      const apiKey = creds?.apiKey ? sanitizeCredValue(creds.apiKey) : '';
+      if (!apiKey) {
+        return { asks: [], bids: [] };
+      }
+      try {
+        const bitbnsHeaders: Record<string, string> = { 'X-BITBNS-APIKEY': apiKey };
         const [sells, buys] = await Promise.all([
           proxyFetch(`${BASE_URLS.BITBNS}/api/trade/v1/orderbook/sell/${base}`, 'GET', bitbnsHeaders) as Promise<{
             data?: Array<{ rate?: number | string; btc?: number | string }>;
@@ -994,6 +1018,29 @@ export const ExchangeTradingClient = {
           timeMs: Number(t.date || 0) * 1000 || Date.now(),
         }));
       }
+      if (exchange === 'BITBNS') {
+        const [base, quote] = symbol.split('_');
+        const list = (await proxyFetch(
+          `https://bitbns.com/exchangeData/tradedetails/?coin=${encodeURIComponent(base)}&market=${encodeURIComponent(quote || 'INR')}`,
+        )) as Array<{
+          tradeId?: string | number;
+          price?: string | number;
+          base_volume?: string | number;
+          timestamp?: number;
+          type?: string;
+        }>;
+        if (!Array.isArray(list)) return [];
+        return list
+          .filter((t) => Number(t.price || 0) > 0)
+          .slice(0, 25)
+          .map((t, idx) => ({
+            id: String(t.tradeId || idx),
+            price: Number(t.price || 0),
+            quantity: Number(t.base_volume || 0),
+            side: String(t.type || '').toLowerCase() === 'sell' ? 'SELL' : 'BUY',
+            timeMs: Number(t.timestamp || Date.now()),
+          }));
+      }
       return [];
     } catch {
       return [];
@@ -1046,6 +1093,69 @@ export const ExchangeTradingClient = {
           }))
           .filter((c) => c.timeMs > 0 && Number.isFinite(c.close) && c.close > 0)
           .sort((a, b) => a.timeMs - b.timeMs);
+      }
+
+      if (exchange === 'BITBNS') {
+        const [base, quote] = symbol.split('_');
+        const resMap: Record<CandleInterval, string> = {
+          '15m': '15',
+          '1h': '60',
+          '4h': '240',
+          '1d': 'D',
+        };
+        const raw = (await proxyFetch(
+          `https://bitbns.com/exchangeData/ohlc/?coin=${encodeURIComponent(base)}&market=${encodeURIComponent(quote || 'INR')}&resolution=${resMap[interval]}`,
+        )) as Array<{
+          status?: number;
+          data?: Array<{
+            timestamp?: string | number;
+            open?: number | string;
+            high?: number | string;
+            low?: number | string;
+            close?: number | string;
+            vol?: number | string;
+          }>;
+        }>;
+        const points = Array.isArray(raw) && Array.isArray(raw[0]?.data) ? raw[0].data : [];
+        const bucketMs =
+          interval === '15m' ? 15 * 60_000 : interval === '4h' ? 4 * 3600_000 : interval === '1d' ? 86400_000 : 3600_000;
+        const buckets = new Map<number, ExchangeCandle>();
+        const sorted = points
+          .map((p) => {
+            const ts = typeof p.timestamp === 'number' ? p.timestamp : Date.parse(String(p.timestamp || ''));
+            return {
+              timeMs: ts,
+              open: Number(p.open),
+              high: Number(p.high),
+              low: Number(p.low),
+              close: Number(p.close),
+              volume: Number(p.vol ?? 0),
+            };
+          })
+          .filter((p) => Number.isFinite(p.timeMs) && p.timeMs > 0 && Number.isFinite(p.close) && p.close > 0)
+          .sort((a, b) => a.timeMs - b.timeMs);
+
+        for (const p of sorted) {
+          const bKey = Math.floor(p.timeMs / bucketMs) * bucketMs;
+          const cur = buckets.get(bKey);
+          if (!cur) {
+            buckets.set(bKey, {
+              timeMs: bKey,
+              open: p.open > 0 ? p.open : p.close,
+              high: p.high > 0 ? p.high : p.close,
+              low: p.low > 0 ? p.low : p.close,
+              close: p.close,
+              volume: Number.isFinite(p.volume) ? p.volume : 0,
+            });
+          } else {
+            cur.high = Math.max(cur.high, p.high > 0 ? p.high : p.close);
+            cur.low = Math.min(cur.low, p.low > 0 ? p.low : p.close);
+            cur.close = p.close;
+            cur.volume += Number.isFinite(p.volume) ? p.volume : 0;
+          }
+        }
+        const aggregated = Array.from(buckets.values()).sort((a, b) => a.timeMs - b.timeMs).slice(-48);
+        if (aggregated.length > 0) return aggregated;
       }
 
       // Build real OHLC buckets from actual live exchange trade executions when exchange lacks a kline route

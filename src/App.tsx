@@ -11,7 +11,7 @@ import {
   Coffee,
   Gamepad2,
   AlertTriangle,
-  Bitcoin,
+  Mail,
   Dices,
   Activity,
 } from 'lucide-react';
@@ -28,13 +28,13 @@ import { SecurityAuditScreen } from './screens/SecurityAuditScreen.tsx';
 import { PayoutScreen } from './screens/PayoutScreen.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
 import { GameScreen } from './screens/GameScreen.tsx';
-import { ComingSoonScreen, type ComingSoonFeatureId } from './screens/ComingSoonScreen.tsx';
+import { CasinoLotteryScreen } from './screens/CasinoLotteryScreen.tsx';
 import { WalletLockGate } from './components/WalletLockGate.tsx';
 import { DonateModal } from './components/DonateModal.tsx';
 import { ToastBar } from './components/Common.tsx';
 
 type MainTab = 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem';
-type SubScreen = null | 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | ComingSoonFeatureId;
+type SubScreen = null | 'wallets' | 'settings' | 'contact' | 'audit' | 'payout' | 'game' | 'casino';
 
 export const App: React.FC = () => {
   const {
@@ -208,19 +208,23 @@ export const App: React.FC = () => {
     if (subScreen === 'game') {
       return <GameScreen onBack={() => setSubScreen(null)} onOpenDonate={() => setDonateOpen(true)} />;
     }
-    if (subScreen === 'btc-wallet' || subScreen === 'casino') {
+    if (subScreen === 'casino') {
       return (
-        <ComingSoonScreen
-          feature={subScreen}
+        <CasinoLotteryScreen
           onBack={() => setSubScreen(null)}
           onOpenDonate={() => setDonateOpen(true)}
+          onNotify={emitToast}
         />
       );
     }
-    if (subScreen === 'settings') {
+    if (subScreen === 'settings' || subScreen === 'contact') {
       return (
         <div className="w-full px-2.5 sm:px-4 py-3">
-          <SettingsScreen onBack={() => setSubScreen(null)} />
+          <SettingsScreen
+            key={subScreen}
+            initialModal={subScreen === 'contact' ? 'contact' : null}
+            onBack={() => setSubScreen(null)}
+          />
         </div>
       );
     }
@@ -313,10 +317,9 @@ export const App: React.FC = () => {
             </button>
             {(
               [
-                { id: 'btc-wallet', label: 'Wallet BTC', icon: Bitcoin },
-                { id: 'casino', label: 'Kasino XEM', icon: Dices },
-                { id: 'game', label: 'Game', icon: Gamepad2 },
-              ] as Array<{ id: SubScreen; label: string; icon: React.ComponentType<{ className?: string }> }>
+                { id: 'casino', label: 'Kasino XEM', badge: 'BETA', icon: Dices },
+                { id: 'game', label: 'Game', badge: 'Segera', icon: Gamepad2 },
+              ] as Array<{ id: SubScreen; label: string; badge: string; icon: React.ComponentType<{ className?: string }> }>
             ).map((soon) => {
               const Icon = soon.icon;
               return (
@@ -332,10 +335,22 @@ export const App: React.FC = () => {
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{soon.label}</span>
-                  <span className="ml-auto text-[9px] font-bold uppercase text-nem-gold shrink-0">Segera</span>
+                  <span className="ml-auto text-[9px] font-bold uppercase text-nem-gold shrink-0">{soon.badge}</span>
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setSubScreen('contact')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                subScreen === 'contact'
+                  ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                  : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+              }`}
+            >
+              <Mail className="w-4 h-4 shrink-0" />
+              <span className="truncate">Hubungi Kami</span>
+            </button>
             <button
               type="button"
               onClick={() => setSubScreen('audit')}

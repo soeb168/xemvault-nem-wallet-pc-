@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   ArrowLeft,
-  Bitcoin,
   Dices,
   Coins,
   ArrowRight,
@@ -11,7 +10,7 @@ import {
 } from 'lucide-react';
 import { SectionHeader, VaultCard } from '../components/Common.tsx';
 
-export type ComingSoonFeatureId = 'btc-wallet' | 'casino' | 'xym-wallet' | 'swap-xym-xem';
+export type ComingSoonFeatureId = 'casino' | 'xym-wallet' | 'swap-xym-xem';
 
 interface FeatureConfig {
   id: ComingSoonFeatureId;
@@ -27,23 +26,6 @@ interface FeatureConfig {
 }
 
 export const COMING_SOON_FEATURES: Record<ComingSoonFeatureId, FeatureConfig> = {
-  'btc-wallet': {
-    id: 'btc-wallet',
-    title: 'Wallet BTC',
-    subtitle: 'Dompet Bitcoin non-custodial terintegrasi',
-    heading: 'Wallet BTC — Akan datang',
-    description:
-      'Fitur penyimpanan, terima, kirim, dan pemantauan saldo Bitcoin (BTC) non-custodial sedang disiapkan dalam satu brankas XemVault.',
-    highlights: [
-      'Dukungan alamat SegWit (bech32 / bc1) & Legacy',
-      'Kunci privat terenkripsi lokal AES-256-GCM',
-      'Estimasi biaya jaringan (sat/vB) transparan',
-    ],
-    securityNote: 'Tidak ada kunci privat yang dikirim ke server; seluruh penandatanganan berjalan lokal di perangkat Anda.',
-    icon: Bitcoin,
-    iconColor: 'text-nem-gold',
-    iconBg: 'bg-nem-gold-dark border-nem-gold/40',
-  },
   casino: {
     id: 'casino',
     title: 'Kasino XEM',

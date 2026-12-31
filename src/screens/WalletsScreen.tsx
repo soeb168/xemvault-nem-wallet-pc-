@@ -19,6 +19,7 @@ import { WorldCatalog } from '../core/i18n/worldCatalog.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { AddWalletModal } from '../components/AddWalletModal.tsx';
 import { ExportWalletQrModal } from '../components/ExportWalletQrModal.tsx';
+import { OfflineBackupBanner } from '../components/OfflineBackupBanner.tsx';
 
 export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const {
@@ -128,6 +129,8 @@ export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
           )}
         </div>
       </VaultCard>
+
+      <OfflineBackupBanner />
 
       {wallets.length === 0 ? (
         <VaultCard className="text-center py-10 space-y-3">
