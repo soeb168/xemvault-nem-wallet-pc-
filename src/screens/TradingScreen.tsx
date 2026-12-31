@@ -23,9 +23,11 @@ import {
   EXCHANGE_META,
   EXCHANGE_ORDER,
   ExchangeTradingClient,
+  computeOrderBookMetrics,
   formatMarketNumber,
   formatMarketPrice,
   formatMarketQty,
+  formatSpreadPercent,
   normalizeOrderDecimal,
   type CandleInterval,
   type ExchangeCandle,
@@ -104,46 +106,23 @@ const DepthChartSvg: React.FC<{
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const computed = useMemo(() => {
-    const bidsRaw = orderBook.bids
-      .map((b) => ({ price: Number(b.price), qty: Number(b.quantity) }))
-      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0)
-      .sort((a, b) => b.price - a.price)
-      .slice(0, 20);
+    const metrics = computeOrderBookMetrics(orderBook, 20);
+    if (metrics.bidsDescending.length === 0 && metrics.asksAscending.length === 0) return null;
 
-    const asksRaw = orderBook.asks
-      .map((a) => ({ price: Number(a.price), qty: Number(a.quantity) }))
-      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0)
-      .sort((a, b) => a.price - b.price)
-      .slice(0, 20);
+    const bidPoints: DepthPoint[] = [...metrics.bidsDescending]
+      .map((b) => ({ price: b.price, cumQty: b.cum, cumQuote: b.total, side: 'BID' as const }))
+      .reverse(); // ascending price from left to center
 
-    if (bidsRaw.length === 0 && asksRaw.length === 0) return null;
-
-    let cumBidQty = 0;
-    let cumBidQuote = 0;
-    const bidPoints: DepthPoint[] = bidsRaw.map((b) => {
-      cumBidQty += b.qty;
-      cumBidQuote += b.price * b.qty;
-      return { price: b.price, cumQty: cumBidQty, cumQuote: cumBidQuote, side: 'BID' };
-    });
-    bidPoints.reverse(); // ascending price from left to center
-
-    let cumAskQty = 0;
-    let cumAskQuote = 0;
-    const askPoints: DepthPoint[] = asksRaw.map((a) => {
-      cumAskQty += a.qty;
-      cumAskQuote += a.price * a.qty;
-      return { price: a.price, cumQty: cumAskQty, cumQuote: cumAskQuote, side: 'ASK' };
-    });
+    const askPoints: DepthPoint[] = metrics.asksAscending.map((a) => ({
+      price: a.price,
+      cumQty: a.cum,
+      cumQuote: a.total,
+      side: 'ASK' as const,
+    }));
 
     const allPoints = [...bidPoints, ...askPoints];
     const minPrice = allPoints[0].price;
     const maxPrice = allPoints[allPoints.length - 1].price;
-    const bestBid = bidsRaw[0]?.price ?? minPrice;
-    const bestAsk = asksRaw[0]?.price ?? maxPrice;
-    const midPrice = (bestBid + bestAsk) / 2;
-    const spread = Math.max(0, bestAsk - bestBid);
-    const spreadPct = midPrice > 0 ? (spread / midPrice) * 100 : 0;
-    const maxCum = Math.max(cumBidQty, cumAskQty, 1e-9);
 
     return {
       bidPoints,
@@ -151,12 +130,12 @@ const DepthChartSvg: React.FC<{
       allPoints,
       minPrice,
       maxPrice,
-      midPrice,
-      spread,
-      spreadPct,
-      maxCum,
-      totalBidQty: cumBidQty,
-      totalAskQty: cumAskQty,
+      midPrice: metrics.midPrice,
+      spread: metrics.spread,
+      spreadPct: metrics.spreadPct,
+      maxCum: metrics.maxCum,
+      totalBidQty: metrics.totalBidQty,
+      totalAskQty: metrics.totalAskQty,
     };
   }, [orderBook]);
 
@@ -238,7 +217,7 @@ const DepthChartSvg: React.FC<{
           </span>
         </div>
         <span className="text-vault-text-secondary">
-          Spread: {formatMarketPrice(computed.spread, priceScale)} {quote} ({formatMarketNumber(computed.spreadPct, 2, 2)}%)
+          Spread: {formatMarketPrice(computed.spread, priceScale)} {quote} ({formatSpreadPercent(computed.spreadPct)})
         </span>
       </div>
 
@@ -625,6 +604,7 @@ export const TradingScreen: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const marketReqIdRef = useRef(0);
+  const rateLimitCooldownUntilRef = useRef(0);
 
   const meta = EXCHANGE_META[exchange];
   const { keyField, secretField } = getCredFields(exchange);
@@ -702,10 +682,20 @@ export const TradingScreen: React.FC = () => {
         if (reqId !== marketReqIdRef.current) return;
         setCandles(candleData);
 
+        const rejectedReasons = [tickerRes, obRes, tradesRes]
+          .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+          .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+        const hit429 = rejectedReasons.some((m) => m.includes('429'));
+        if (hit429) {
+          rateLimitCooldownUntilRef.current = Date.now() + 15_000;
+        }
+
         if (tickerRes.status === 'rejected' && obRes.status === 'rejected') {
           const msg =
             tickerRes.reason instanceof Error ? tickerRes.reason.message : 'Gagal memuat data pasar';
           setErrorMsg(msg);
+        } else if (hit429) {
+          setErrorMsg(rejectedReasons.find((m) => m.includes('429')) || 'Batas permintaan bursa tercapai. Auto-refresh dijeda 15 detik.');
         } else if (tickerRes.status === 'rejected' && !silent) {
           setErrorMsg(tickerRes.reason instanceof Error ? tickerRes.reason.message : 'Ticker belum tersedia');
         } else if (obRes.status === 'rejected' && !silent) {
@@ -716,7 +706,11 @@ export const TradingScreen: React.FC = () => {
         setLastUpdatedMs(Date.now());
       } catch (err) {
         if (reqId !== marketReqIdRef.current) return;
-        if (!silent) setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data pasar');
+        const msg = err instanceof Error ? err.message : 'Gagal memuat data pasar';
+        if (msg.includes('429')) {
+          rateLimitCooldownUntilRef.current = Date.now() + 15_000;
+        }
+        if (!silent || msg.includes('429')) setErrorMsg(msg);
       } finally {
         if (reqId === marketReqIdRef.current && !silent) setLoadingMarket(false);
       }
@@ -748,11 +742,11 @@ export const TradingScreen: React.FC = () => {
     void refreshPublicIp();
   }, [refreshMarket, refreshPublicIp]);
 
-  // Real-time periodic auto-refresh every 10s
+  // Real-time periodic auto-refresh every 10s (respects 429 cooldown backoff)
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) {
+      if (!document.hidden && Date.now() >= rateLimitCooldownUntilRef.current) {
         void refreshMarket(true);
       }
     }, 10_000);
@@ -816,40 +810,31 @@ export const TradingScreen: React.FC = () => {
 
   const orderBookView = useMemo(() => {
     if (!orderBook) return null;
-    const asksRaw = orderBook.asks
-      .slice(0, 12)
-      .map((a) => ({ price: Number(a.price), qty: Number(a.quantity), rawPrice: a.price }))
-      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0);
-    const bidsRaw = orderBook.bids
-      .slice(0, 12)
-      .map((b) => ({ price: Number(b.price), qty: Number(b.quantity), rawPrice: b.price }))
-      .filter((x) => Number.isFinite(x.price) && x.price > 0 && Number.isFinite(x.qty) && x.qty > 0);
+    const metrics = computeOrderBookMetrics(orderBook, 20, Number(ticker?.lastPrice || 0));
+    const displayAsks = metrics.asksAscending.slice(0, 12);
+    const displayBids = metrics.bidsDescending.slice(0, 12);
+    if (displayAsks.length === 0 && displayBids.length === 0) return null;
 
-    let askCum = 0;
-    const asksWithCum = asksRaw.map((a) => {
-      askCum += a.qty;
-      return { ...a, cum: askCum, total: a.price * a.qty };
-    });
-    let bidCum = 0;
-    const bidsWithCum = bidsRaw.map((b) => {
-      bidCum += b.qty;
-      return { ...b, cum: bidCum, total: b.price * b.qty };
-    });
+    const maxDisplayCum = Math.max(
+      displayAsks[displayAsks.length - 1]?.cum ?? 0,
+      displayBids[displayBids.length - 1]?.cum ?? 0,
+      1e-9,
+    );
 
-    const maxCum = Math.max(askCum, bidCum, 1e-9);
-    const bestAsk = asksRaw[0]?.price ?? 0;
-    const bestBid = bidsRaw[0]?.price ?? 0;
-    const mid = bestAsk > 0 && bestBid > 0 ? (bestAsk + bestBid) / 2 : bestAsk || bestBid || Number(ticker?.lastPrice || 0);
-    const spread = bestAsk > 0 && bestBid > 0 ? Math.max(0, bestAsk - bestBid) : 0;
-    const spreadPct = mid > 0 ? (spread / mid) * 100 : 0;
+    const lastNum = Number(ticker?.lastPrice || 0);
+    const referencePrice = lastNum > 0 ? lastNum : metrics.midPrice;
 
     return {
-      asks: asksWithCum.reverse(), // lowest ask right above center spread
-      bids: bidsWithCum,
-      maxCum,
-      mid,
-      spread,
-      spreadPct,
+      asks: [...displayAsks].reverse().map((a) => ({ price: a.price, qty: a.quantity, cum: a.cum, total: a.total })),
+      bids: displayBids.map((b) => ({ price: b.price, qty: b.quantity, cum: b.cum, total: b.total })),
+      maxCum: maxDisplayCum,
+      bestAsk: metrics.bestAsk,
+      bestBid: metrics.bestBid,
+      mid: metrics.midPrice,
+      referencePrice,
+      spread: metrics.spread,
+      spreadPct: metrics.spreadPct,
+      isCrossed: metrics.isCrossed,
     };
   }, [orderBook, ticker?.lastPrice]);
 
@@ -990,7 +975,7 @@ export const TradingScreen: React.FC = () => {
 
       {/* Live Market Ticker Header */}
       {ticker && (
-        <VaultCard className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-center">
+        <VaultCard className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-center">
           <div className="col-span-2 sm:col-span-1">
             <div className="text-[11px] text-vault-text-tertiary">Harga Terakhir ({quoteAsset})</div>
             <div
@@ -1010,6 +995,18 @@ export const TradingScreen: React.FC = () => {
             >
               {Number(ticker.changePercent24h) >= 0 ? '+' : ''}
               {formatMarketNumber(ticker.changePercent24h, 2, 2)}%
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-vault-text-tertiary">Bid / Ask Terbaik</div>
+            <div className="text-[11px] font-mono tabular-nums text-vault-text truncate">
+              <span className="text-nem-teal">
+                {formatMarketPrice(orderBookView?.bestBid || ticker.bestBid || 0, tradeLimits?.priceScale)}
+              </span>
+              <span className="text-vault-text-tertiary"> / </span>
+              <span className="text-vault-error">
+                {formatMarketPrice(orderBookView?.bestAsk || ticker.bestAsk || 0, tradeLimits?.priceScale)}
+              </span>
             </div>
           </div>
           <div>
@@ -1200,7 +1197,8 @@ export const TradingScreen: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setOrderType('LIMIT');
-                        setPriceInput(formatMarketNumber(a.price, tradeLimits?.priceScale ?? 6, 0));
+                        const safeScale = tradeLimits?.priceScale ?? (a.price < 0.0001 ? 8 : 6);
+                        setPriceInput(formatMarketNumber(a.price, safeScale, 0));
                       }}
                       className="relative w-full grid grid-cols-3 px-1 py-0.5 rounded overflow-hidden hover:ring-1 hover:ring-vault-error/40 cursor-pointer text-left"
                     >
@@ -1220,14 +1218,28 @@ export const TradingScreen: React.FC = () => {
                 })}
               </div>
 
-              {/* Spread / Mid Price Banner */}
-              <div className="my-1.5 py-2 px-2 rounded-lg bg-vault-surface border border-vault-border flex items-center justify-between">
-                <span className="text-sm font-bold text-vault-text">
-                  {formatMarketPrice(orderBookView.mid, tradeLimits?.priceScale)}
-                </span>
-                <span className="text-[10px] text-vault-text-secondary">
-                  Spread {formatMarketNumber(orderBookView.spreadPct, 2, 2)}%
-                </span>
+              {/* Last Price & Exact Spread Banner (matches Depth Chart & real exchange terminal) */}
+              <div className="my-1.5 py-2 px-2 rounded-lg bg-vault-surface border border-vault-border flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span
+                    className={`text-sm font-bold tabular-nums ${
+                      ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
+                    }`}
+                  >
+                    {formatMarketPrice(orderBookView.referencePrice, tradeLimits?.priceScale)}
+                  </span>
+                  <div className="text-[9px] text-vault-text-tertiary">
+                    {ticker && Number(ticker.lastPrice) > 0 ? 'Harga Terakhir' : 'Harga Tengah'}
+                  </div>
+                </div>
+                <div className="text-right min-w-0">
+                  <div className="text-[10px] font-semibold text-vault-text-secondary tabular-nums">
+                    Spread {formatSpreadPercent(orderBookView.spreadPct)}
+                  </div>
+                  <div className="text-[9px] text-vault-text-tertiary tabular-nums">
+                    {formatMarketPrice(orderBookView.spread, tradeLimits?.priceScale)} {quoteAsset}
+                  </div>
+                </div>
               </div>
 
               {/* Bids */}
@@ -1240,7 +1252,8 @@ export const TradingScreen: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setOrderType('LIMIT');
-                        setPriceInput(formatMarketNumber(b.price, tradeLimits?.priceScale ?? 6, 0));
+                        const safeScale = tradeLimits?.priceScale ?? (b.price < 0.0001 ? 8 : 6);
+                        setPriceInput(formatMarketNumber(b.price, safeScale, 0));
                       }}
                       className="relative w-full grid grid-cols-3 px-1 py-0.5 rounded overflow-hidden hover:ring-1 hover:ring-nem-teal/40 cursor-pointer text-left"
                     >

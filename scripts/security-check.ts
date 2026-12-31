@@ -11,7 +11,14 @@ import { NemAddressValidator } from '../src/core/security/nemAddressValidator.ts
 import { NemQrParser } from '../src/core/security/nemQrParser.ts';
 import { KeystoreVault } from '../src/core/security/keystoreVault.ts';
 import { MnemonicWalletEngine } from '../src/core/security/mnemonicWalletEngine.ts';
-import { buildExchangeOrderPayload, normalizeOrderDecimal } from '../src/core/network/exchangeTradingClient.ts';
+import {
+  buildExchangeOrderPayload,
+  computeOrderBookMetrics,
+  formatSpreadPercent,
+  normalizeOrderBook,
+  normalizeOrderDecimal,
+} from '../src/core/network/exchangeTradingClient.ts';
+import { APP_VERSION } from '../src/core/types.ts';
 
 interface TestResult {
   id: string;
@@ -660,6 +667,176 @@ async function runAll() {
     );
   } catch (err) {
     record('PQ-02', 'Cadangan Kuantum V2', 'Portable PQ backup test', false, String(err));
+  }
+
+  // 19. Unified Order Book Normalization, Crossed-Book Guard & Spread Parity (All 6 Exchanges)
+  try {
+    const unsortedOb = {
+      asks: [
+        { price: '0.00059', quantity: '100' },
+        { price: '0.00056', quantity: '50' },
+        { price: '0.00056', quantity: '25' },
+        { price: '-1', quantity: '10' },
+        { price: 'NaN', quantity: '10' },
+      ],
+      bids: [
+        { price: '0.00030', quantity: '100' },
+        { price: '0.00034', quantity: '200' },
+        { price: '0.00034', quantity: '50' },
+        { price: '0', quantity: '10' },
+      ],
+    };
+    const norm = normalizeOrderBook(unsortedOb, 20);
+    const metrics = computeOrderBookMetrics(unsortedOb, 20);
+    const normMetrics = computeOrderBookMetrics(norm, 20);
+    const crossed = computeOrderBookMetrics({
+      asks: [{ price: '0.9', quantity: '10' }],
+      bids: [{ price: '1.1', quantity: '10' }],
+    });
+    const yobit = computeOrderBookMetrics({
+      asks: [{ price: '8e-8', quantity: '500' }],
+      bids: [{ price: '3e-8', quantity: '400' }],
+    });
+    const tightPct = formatSpreadPercent(0.0013);
+    const normalPct = formatSpreadPercent(0.335);
+    const ok =
+      norm.asks.length === 2 &&
+      norm.bids.length === 2 &&
+      metrics.bestAsk === 0.00056 &&
+      metrics.bestBid === 0.00034 &&
+      metrics.asksAscending[0].quantity === 75 &&
+      metrics.bidsDescending[0].quantity === 250 &&
+      metrics.spread === normMetrics.spread &&
+      metrics.spreadPct === normMetrics.spreadPct &&
+      crossed.isCrossed &&
+      crossed.spread === 0 &&
+      Math.abs(yobit.spread - 5e-8) < 1e-12 &&
+      tightPct === '0,0013%' &&
+      normalPct === '0,335%';
+    record(
+      'SPREAD-01',
+      'Akurasi Pasar & Spread',
+      'Urutan order book, agregasi harga, guard crossed-book & presisi spread adaptif',
+      ok,
+      `BestAsk=${metrics.bestAsk}, BestBid=${metrics.bestBid}, DupAgg OK=${metrics.asksAscending[0].quantity === 75}, Crossed=0(${crossed.spread}), Tight=${tightPct}, YoBit=${yobit.spread.toExponential(1)}`,
+    );
+  } catch (err) {
+    record('SPREAD-01', 'Akurasi Pasar & Spread', 'Spread parity test', false, String(err));
+  }
+
+  // 20. Anti-429 Micro-Cache, Request Coalescing & Separated Rate Limits
+  try {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const cli = fs.readFileSync('src/core/network/exchangeTradingClient.ts', 'utf8');
+    const tr = fs.readFileSync('src/screens/TradingScreen.tsx', 'utf8');
+    const hasPublicCache = srv.includes('exchangePublicCache') && srv.includes('getPublicMarketCacheTtlMs');
+    const hasCoalesce = srv.includes('exchangeInFlight') && srv.includes('COALESCED');
+    const hasSplitLimits =
+      srv.includes('exchangePublicHits') && srv.includes('exchangePrivateHits') && srv.includes('contactHits');
+    const hasRetryAfter = srv.includes("res.setHeader('Retry-After'");
+    const hasClientCacheAndDedup = cli.includes('tradeLimitsCache') && cli.includes('inFlightPublicGets');
+    const hasUiBackoff = tr.includes('rateLimitCooldownUntilRef');
+    const ok = hasPublicCache && hasCoalesce && hasSplitLimits && hasRetryAfter && hasClientCacheAndDedup && hasUiBackoff;
+    record(
+      'RATE-01',
+      'Perlindungan Anti-429',
+      'Micro-cache publik, coalescing, pemisahan limit & cooldown otomatis',
+      ok,
+      `Cache=${hasPublicCache}, Coalesce=${hasCoalesce}, SplitLimit=${hasSplitLimits}, RetryAfter=${hasRetryAfter}, ClientDedup=${hasClientCacheAndDedup}, Backoff=${hasUiBackoff}`,
+    );
+  } catch (err) {
+    record('RATE-01', 'Perlindungan Anti-429', 'Anti-429 check', false, String(err));
+  }
+
+  // 21. Fail-Closed Desktop Token, Safe JSON Handler & Prototype-Pollution Guard
+  try {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const failClosedDesktop =
+      srv.includes('if (DESKTOP_MODE)') && srv.includes('!LOCAL_ACCESS_TOKEN || !safeTokenEqual');
+    const hasJsonErrHandler = srv.includes('entity.parse.failed') && srv.includes('entity.too.large');
+    const hasProtoGuard =
+      srv.includes('Object.getPrototypeOf(value)') &&
+      srv.includes("k === '__proto__'") &&
+      srv.includes("k === 'constructor'");
+    const hasPortBounds = srv.includes('RAW_PORT >= 1 && RAW_PORT <= 65535');
+    const hasTimingSafe = srv.includes('crypto.timingSafeEqual');
+    const ok = failClosedDesktop && hasJsonErrHandler && hasProtoGuard && hasPortBounds && hasTimingSafe;
+    record(
+      'DESKTOP-01',
+      'Hardening Server & Desktop',
+      'Fail-closed token desktop, handler JSON aman, anti-prototype pollution & timing-safe',
+      ok,
+      `FailClosed=${failClosedDesktop}, JsonErr=${hasJsonErrHandler}, ProtoGuard=${hasProtoGuard}, PortBounds=${hasPortBounds}, TimingSafe=${hasTimingSafe}`,
+    );
+  } catch (err) {
+    record('DESKTOP-01', 'Hardening Server & Desktop', 'Desktop/server hardening check', false, String(err));
+  }
+
+  // 22. Env Prompt Hygiene (no optional internal vars exposed as required secrets)
+  try {
+    const hasEnvExample = fs.existsSync('.env.example');
+    const envContent = hasEnvExample ? fs.readFileSync('.env.example', 'utf8') : '';
+    const leaksInternalVars = /^(HOST|DIST_DIR|XEMVAULT_DESKTOP|XEMVAULT_LOCAL_TOKEN)=/m.test(envContent);
+    const ok = !leaksInternalVars;
+    record(
+      'ENV-01',
+      'Kebersihan Konfigurasi',
+      'Tanpa kebocoran variabel internal sebagai prompt rahasia pengguna',
+      ok,
+      hasEnvExample ? `Leak ditemukan=${leaksInternalVars}` : 'Tidak ada .env.example yang meminta secret internal',
+    );
+  } catch (err) {
+    record('ENV-01', 'Kebersihan Konfigurasi', 'Env hygiene check', false, String(err));
+  }
+
+  // 23. Release Version Parity (package.json == APP_VERSION == server.ts SERVER_VERSION)
+  try {
+    const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version?: string };
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const srvVerMatch = /const\s+SERVER_VERSION\s*=\s*'([^']+)'/.exec(srv);
+    const srvVer = srvVerMatch?.[1] || '';
+    const ok = Boolean(pkg.version) && pkg.version === APP_VERSION && pkg.version === srvVer;
+    record(
+      'VER-01',
+      'Konsistensi Rilis',
+      'Versi selaras di package.json, APP_VERSION & server.ts',
+      ok,
+      `package.json=${pkg.version}, APP_VERSION=${APP_VERSION}, SERVER_VERSION=${srvVer}`,
+    );
+  } catch (err) {
+    record('VER-01', 'Konsistensi Rilis', 'Version parity check', false, String(err));
+  }
+
+  // 24. Advanced SSRF Bypass Vector Resistance (hex, integer, octal, IPv6-mapped, metadata, credentials)
+  try {
+    const bypassVectors = [
+      'http://0x7f000001:7890',
+      'http://2130706433:7890',
+      'http://0177.0.0.1:7890',
+      'http://[::1]:7890',
+      'http://[::ffff:127.0.0.1]:7890',
+      'http://[fe80::1]:7890',
+      'http://metadata.google.internal./computeMetadata/v1/',
+      'https://admin:secret@nem09.symbol-node.com:7891',
+    ];
+    let blockedCount = 0;
+    for (const v of bypassVectors) {
+      try {
+        NemAddressValidator.validateNodeUrl(v);
+      } catch {
+        blockedCount++;
+      }
+    }
+    const ok = blockedCount === bypassVectors.length;
+    record(
+      'SSRF-02',
+      'Ketahanan SSRF Lanjutan',
+      'Blokir bypass hex, desimal, oktal, IPv6, metadata & kredensial URL',
+      ok,
+      `${blockedCount}/${bypassVectors.length} vektor bypass SSRF diblokir`,
+    );
+  } catch (err) {
+    record('SSRF-02', 'Ketahanan SSRF Lanjutan', 'SSRF bypass test', false, String(err));
   }
 
   const passedCount = results.filter((r) => r.passed).length;

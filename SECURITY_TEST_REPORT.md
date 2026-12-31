@@ -1,10 +1,10 @@
-# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.6.0
+# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.7.0
 
-> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v1.6.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
+> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v1.7.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
 
 - **Tanggal Uji**: 31 Desember 2026
 - **Skrip Uji**: `npx tsx scripts/security-check.ts`
-- **Ringkasan Hasil**: **19/19 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 41 File Sumber** · **0 Pola Berbahaya di 40 File UI**
+- **Ringkasan Hasil**: **25/25 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 41 File Sumber** · **0 Pola Berbahaya di 40 File UI**
 
 ---
 
@@ -31,6 +31,12 @@
 | `BIP39-01` | Frasa Kata BIP-39 | Generator 12/24 kata, checksum, deterministik, isolasi passphrase & indeks | **PASS** | 12w/24w OK=`true`, Invalid ditolak=`true`, Isolasi=`true` |
 | `HARDEN-01` | Penguatan Menyeluruh | DNS rebinding guard, batas respons, path traversal, QR bounds, URL GitHub & cooldown lock | **PASS** | Semua 8/8 pemeriksaan aktif=`true` |
 | `PQ-02` | Cadangan Kuantum V2 | Segel & pulihkan amplop ML-KEM-1024 + ML-DSA-65 + AES-256-GCM + PBKDF2 | **PASS** | Round-trip=`true`, Tamper CT & DSA ditolak=`true` |
+| `SPREAD-01` | Akurasi Pasar & Spread | Urutan order book, agregasi harga, guard *crossed-book* & presisi spread adaptif | **PASS** | BestAsk=`0.00056`, BestBid=`0.00034`, DupAgg=`true`, Crossed=`0`, Tight=`0,0013%`, YoBit=`5.0e-8` |
+| `RATE-01` | Perlindungan Anti-429 | Micro-cache publik, *request coalescing*, pemisahan limit & cooldown otomatis | **PASS** | Cache=`true`, Coalesce=`true`, SplitLimit=`true`, RetryAfter=`true`, ClientDedup=`true`, Backoff=`true` |
+| `DESKTOP-01` | Hardening Server & Desktop | *Fail-closed* token desktop, handler JSON aman, anti-prototype pollution & timing-safe | **PASS** | FailClosed=`true`, JsonErr=`true`, ProtoGuard=`true`, PortBounds=`true`, TimingSafe=`true` |
+| `ENV-01` | Kebersihan Konfigurasi | Tanpa kebocoran variabel internal sebagai prompt rahasia pengguna | **PASS** | Tidak ada `.env.example` yang meminta secret internal |
+| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `1.7.0` |
+| `SSRF-02` | Ketahanan SSRF Lanjutan | Blokir bypass hex, desimal, oktal, IPv6, metadata & kredensial URL | **PASS** | **8/8 vektor bypass SSRF diblokir** |
 
 ## 2. Penguatan Keamanan Terbaru (`server.ts` & Client)
 
@@ -50,15 +56,16 @@
 - Paket diperiksa: **246 paket**
 - Hasil: **No vulnerabilities found (0 kerentanan diketahui)**
 
-## 4. Ringkasan Pembaruan Rilis v1.6.0
+## 4. Ringkasan Pembaruan Rilis v1.7.0
 
-- **Proxy Bursa Anti-`ECONNRESET` (Poloniex & 6 Bursa)**: `server.ts` menggunakan `node:https` dengan soket baru per percobaan, penguncian & rotasi IP publik terverifikasi, serta pembacaan respons terbatas di dalam *retry* otomatis (tanpa mengulang otomatis order `POST`/`DELETE` yang sudah terkirim).
-- **Perbaikan Bitbns (Ticker, Kedalaman, Trade & Candlestick)**: Data pasar Bitbns kini memakai endpoint publik resmi `bitbns.com` tanpa perlu API Key sehingga error `HTTP 403: invalid api key` tidak lagi menghalangi pemantauan harga maupun grafik.
-- **Kasino XEM — Lotere (BETA)**: Permainan lotere acak 5 angka (`crypto.getRandomValues`) dengan hash bukti SHA-256, riwayat undian lokal, tautan GitHub pemilik, dan slot dompet pemberi hadiah (BETA). Mode simulasi tanpa akses ke kunci privat.
-- **Peringatan Simpan Kata Pemulihan Offline**: Banner pengingat dengan tips **Ide Simpan Aman** di Beranda dan Manajemen Wallet.
-- **Menu Hubungi Kami**: Label disederhanakan menjadi **Hubungi Kami** dan dapat diakses dari sidebar, Beranda, serta Pengaturan.
-- **Menu Wallet BTC Dihapus** dari seluruh navigasi dan pratinjau.
-- **Ukuran Layar Dompet (Full / Sedang / Kecil)**: Mengatur skala font dan bingkai seluruh layar dompet.
+- **Kebersihan Variabel Lingkungan**: Menghapus `.env.example` yang sebelumnya memicu permintaan nilai rahasia palsu untuk variabel opsional internal (`HOST`, `DIST_DIR`, `XEMVAULT_DESKTOP`, `XEMVAULT_LOCAL_TOKEN`). Seluruh nilai bawaan dikelola aman langsung di `server.ts`.
+- **Perbaikan Total `Exchange HTTP 429`**: Menambahkan *micro-cache* memori berbatas (1,5–10 detik untuk data pasar publik, 5 menit untuk batas trading), *in-flight request coalescing*, pemisahan kuota laju antara pembacaan publik (180/mnt), trading terautentikasi (90/mnt), dan formulir kontak (20/mnt), header `Retry-After`, cache `tradeLimits` sisi klien (10 menit), deduplikasi request paralel, serta *cooldown backoff* otomatis 15 detik di layar Trading.
+- **Keseragaman Order Book & Spread di 6 Bursa**: Fungsi bersama `normalizeOrderBook`, `computeOrderBookMetrics`, dan `formatSpreadPercent` menyelaraskan urutan bid/ask, agregasi level harga duplikat, guard *crossed-book*, serta presisi spread adaptif (hingga 4 desimal untuk pasangan ketat seperti `BTC_USDT`). Panel Order Book kini menampilkan **Harga Terakhir** beserta spread absolut & persen yang identik dengan grafik kedalaman dan bursa aslinya, serta kartu Ticker menampilkan **Bid / Ask Terbaik**.
+- **Penguatan Keamanan Server v1.7.0**: Mode desktop `XEMVAULT_DESKTOP` kini *fail-closed* (menolak `/api/*` jika token lokal kosong), handler JSON rusak/kebesaran mengembalikan JSON bersih `400`/`413`, validasi rentang `PORT`, dan proteksi *prototype pollution* pada objek & header.
+- **Uji Keamanan Diperluas (25/25 Lulus)**: Menambahkan 6 pengujian baru (`SPREAD-01`, `RATE-01`, `DESKTOP-01`, `ENV-01`, `VER-01`, `SSRF-02`) dan verifikasi langsung ke server aktif (blokir `403`, JSON rusak `400`, 12/12 burst cache `HIT`, `0` error `429`).
+
+### Riwayat Rilis Sebelumnya (v1.6.0)
+- **Proxy Bursa Anti-`ECONNRESET` (Poloniex & 6 Bursa)**, **data pasar publik Bitbns tanpa API Key**, **Kasino XEM — Lotere (BETA)**, **Peringatan Simpan Kata Pemulihan Offline**, **Menu Hubungi Kami**, **Ukuran Layar Dompet (Full / Sedang / Kecil)**, dan penghapusan menu Wallet BTC.
 
 ## 5. Catatan Risiko & Checklist Sebelum Upload ke GitHub / Build `.exe`
 

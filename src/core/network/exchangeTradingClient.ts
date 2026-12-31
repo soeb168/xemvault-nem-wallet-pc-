@@ -77,6 +77,122 @@ export function formatMarketQty(raw: number | string): string {
   return formatMarketNumber(num, 5, 1);
 }
 
+/**
+ * Formats spread percentage with adaptive precision so tight BTC/USDT markets
+ * never falsely display "0,00%" while matching real exchange terminals.
+ */
+export function formatSpreadPercent(spreadPct: number): string {
+  if (!Number.isFinite(spreadPct) || spreadPct <= 0) return '0,00%';
+  if (spreadPct < 0.01) return `${formatMarketNumber(spreadPct, 4, 4)}%`;
+  if (spreadPct < 1) return `${formatMarketNumber(spreadPct, 3, 2)}%`;
+  return `${formatMarketNumber(spreadPct, 2, 2)}%`;
+}
+
+export interface NormalizedOrderLevel {
+  price: number;
+  quantity: number;
+  cum: number;
+  total: number;
+}
+
+export interface OrderBookMetrics {
+  asksAscending: NormalizedOrderLevel[];
+  bidsDescending: NormalizedOrderLevel[];
+  bestAsk: number;
+  bestBid: number;
+  midPrice: number;
+  spread: number;
+  spreadPct: number;
+  isCrossed: boolean;
+  totalAskQty: number;
+  totalBidQty: number;
+  maxCum: number;
+}
+
+function aggregateAndSortLevels(
+  entries: Array<{ price: string | number; quantity: string | number }>,
+  direction: 'ASC' | 'DESC',
+  maxLevels: number,
+): Array<{ price: number; quantity: number }> {
+  const buckets = new Map<number, number>();
+  for (const item of entries) {
+    const price = Number(item.price);
+    const qty = Number(item.quantity);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0) continue;
+    buckets.set(price, (buckets.get(price) || 0) + qty);
+  }
+  const list = Array.from(buckets.entries()).map(([price, quantity]) => ({ price, quantity }));
+  list.sort((a, b) => (direction === 'ASC' ? a.price - b.price : b.price - a.price));
+  return list.slice(0, maxLevels);
+}
+
+/**
+ * Normalizes any exchange order book so asks are strictly ascending (bestAsk at index 0)
+ * and bids are strictly descending (bestBid at index 0), with duplicate prices aggregated.
+ */
+export function normalizeOrderBook(orderBook: ExchangeOrderBook, maxLevels = 20): ExchangeOrderBook {
+  const asks = aggregateAndSortLevels(orderBook.asks || [], 'ASC', maxLevels);
+  const bids = aggregateAndSortLevels(orderBook.bids || [], 'DESC', maxLevels);
+  return {
+    asks: asks.map((x) => ({ price: formatPlainPrice(x.price), quantity: formatPlainPrice(x.quantity) })),
+    bids: bids.map((x) => ({ price: formatPlainPrice(x.price), quantity: formatPlainPrice(x.quantity) })),
+  };
+}
+
+function formatPlainPrice(num: number): string {
+  if (!Number.isFinite(num) || num === 0) return '0';
+  const abs = Math.abs(num);
+  if (abs >= 1) return String(num);
+  return num.toFixed(10).replace(/0+$/, '').replace(/\.$/, '') || '0';
+}
+
+/**
+ * Single source of truth for Order Book & Depth Chart spread calculations across all 6 exchanges.
+ */
+export function computeOrderBookMetrics(
+  orderBook: ExchangeOrderBook | null | undefined,
+  maxLevels = 20,
+  fallbackPrice = 0,
+): OrderBookMetrics {
+  const asksRaw = aggregateAndSortLevels(orderBook?.asks || [], 'ASC', maxLevels);
+  const bidsRaw = aggregateAndSortLevels(orderBook?.bids || [], 'DESC', maxLevels);
+
+  let askCum = 0;
+  const asksAscending: NormalizedOrderLevel[] = asksRaw.map((a) => {
+    askCum += a.quantity;
+    return { price: a.price, quantity: a.quantity, cum: askCum, total: a.price * a.quantity };
+  });
+
+  let bidCum = 0;
+  const bidsDescending: NormalizedOrderLevel[] = bidsRaw.map((b) => {
+    bidCum += b.quantity;
+    return { price: b.price, quantity: b.quantity, cum: bidCum, total: b.price * b.quantity };
+  });
+
+  const bestAsk = asksAscending[0]?.price ?? 0;
+  const bestBid = bidsDescending[0]?.price ?? 0;
+  const isCrossed = bestAsk > 0 && bestBid > 0 && bestAsk < bestBid;
+  const midPrice =
+    bestAsk > 0 && bestBid > 0 ? (bestAsk + bestBid) / 2 : bestAsk || bestBid || (fallbackPrice > 0 ? fallbackPrice : 0);
+  const spread = bestAsk > 0 && bestBid > 0 && !isCrossed ? bestAsk - bestBid : 0;
+  const spreadPct = midPrice > 0 ? (spread / midPrice) * 100 : 0;
+  const maxCum = Math.max(askCum, bidCum, 1e-9);
+
+  return {
+    asksAscending,
+    bidsDescending,
+    bestAsk,
+    bestBid,
+    midPrice,
+    spread,
+    spreadPct,
+    isCrossed,
+    totalAskQty: askCum,
+    totalBidQty: bidCum,
+    maxCum,
+  };
+}
+
 export interface ExchangeMeta {
   id: ExchangeId;
   label: string;
@@ -552,56 +668,83 @@ function normalizePair(raw: string): string {
   return clean;
 }
 
+const inFlightPublicGets = new Map<string, Promise<unknown>>();
+const tradeLimitsCache = new Map<string, { value: ExchangeTradeLimits | null; expiresAtMs: number }>();
+const TRADE_LIMITS_TTL_MS = 10 * 60_000;
+
 async function proxyFetch(url: string, method = 'GET', headers: Record<string, string> = {}, body?: string) {
   const upper = method.toUpperCase();
-  const maxAttempts = upper === 'GET' ? 3 : 1;
-  let lastError: Error | null = null;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const resp = await fetch('/api/exchange/proxy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, method: upper, headers, body }),
-      });
-      const text = await resp.text();
-      if (!resp.ok) {
-        if (attempt < maxAttempts && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+  const isPublicGet = upper === 'GET' && Object.keys(headers).length === 0;
+  if (isPublicGet) {
+    const existing = inFlightPublicGets.get(url);
+    if (existing) return existing;
+  }
+
+  const run = async () => {
+    const maxAttempts = upper === 'GET' ? 3 : 1;
+    let lastError: Error | null = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const resp = await fetch('/api/exchange/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, method: upper, headers, body }),
+        });
+        const text = await resp.text();
+        if (!resp.ok) {
+          if (attempt < maxAttempts && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+            await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
+            continue;
+          }
+          if (attempt === 1 && upper === 'GET' && resp.status === 429) {
+            const retryAfterRaw = Number(resp.headers.get('Retry-After') || 2);
+            const waitMs = Math.max(1200, Math.min(4000, (Number.isFinite(retryAfterRaw) ? retryAfterRaw : 2) * 1000));
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          let detail = text.slice(0, 180);
+          if (/^\s*<!doctype|^\s*<html/i.test(text)) {
+            detail =
+              resp.status === 403
+                ? 'Akses ditolak sementara oleh perlindungan WAF/Cloudflare bursa (coba jaringan lain atau beberapa saat lagi).'
+                : `Respons HTML tidak terduga (HTTP ${resp.status})`;
+          } else {
+            try {
+              const parsed = JSON.parse(text) as { error?: string; message?: string; msg?: string; data?: string };
+              if (typeof parsed?.error === 'string' && parsed.error) detail = parsed.error;
+              else if (typeof parsed?.message === 'string' && parsed.message) detail = parsed.message;
+              else if (typeof parsed?.msg === 'string' && parsed.msg) detail = parsed.msg;
+              else if (typeof parsed?.data === 'string' && parsed.data) detail = parsed.data;
+            } catch {
+              // keep trimmed plain-text snippet
+            }
+          }
+          if (/econnreset|socket hang up|epipe/i.test(detail)) {
+            detail = `${detail} — Server bursa memutus koneksi sementara. Coba muat ulang beberapa detik lagi.`;
+          }
+          throw new Error(`Exchange HTTP ${resp.status}: ${detail}`);
+        }
+        return text ? JSON.parse(text) : null;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        if (attempt < maxAttempts && /fetch failed|network|timeout|econnreset|socket hang up|epipe/i.test(lastError.message)) {
           await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
           continue;
         }
-        let detail = text.slice(0, 180);
-        if (/^\s*<!doctype|^\s*<html/i.test(text)) {
-          detail =
-            resp.status === 403
-              ? 'Akses ditolak sementara oleh perlindungan WAF/Cloudflare bursa (coba jaringan lain atau beberapa saat lagi).'
-              : `Respons HTML tidak terduga (HTTP ${resp.status})`;
-        } else {
-          try {
-            const parsed = JSON.parse(text) as { error?: string; message?: string; msg?: string; data?: string };
-            if (typeof parsed?.error === 'string' && parsed.error) detail = parsed.error;
-            else if (typeof parsed?.message === 'string' && parsed.message) detail = parsed.message;
-            else if (typeof parsed?.msg === 'string' && parsed.msg) detail = parsed.msg;
-            else if (typeof parsed?.data === 'string' && parsed.data) detail = parsed.data;
-          } catch {
-            // keep trimmed plain-text snippet
-          }
-        }
-        if (/econnreset|socket hang up|epipe/i.test(detail)) {
-          detail = `${detail} — Server bursa memutus koneksi sementara. Coba muat ulang beberapa detik lagi.`;
-        }
-        throw new Error(`Exchange HTTP ${resp.status}: ${detail}`);
+        throw lastError;
       }
-      return text ? JSON.parse(text) : null;
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < maxAttempts && /fetch failed|network|timeout|econnreset|socket hang up|epipe/i.test(lastError.message)) {
-        await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
-        continue;
-      }
-      throw lastError;
     }
+    throw lastError || new Error('Exchange unreachable');
+  };
+
+  if (isPublicGet) {
+    const p = run().finally(() => {
+      inFlightPublicGets.delete(url);
+    });
+    inFlightPublicGets.set(url, p);
+    return p;
   }
-  throw lastError || new Error('Exchange unreachable');
+  return run();
 }
 
 export const ExchangeTradingClient = {
@@ -648,6 +791,8 @@ export const ExchangeTradingClient = {
         low24h: obj.low || '0',
         changePercent24h: chg,
         quoteVolume24h: obj.amount || '0',
+        bestBid: obj.bid || undefined,
+        bestAsk: obj.ask || undefined,
       };
     }
 
@@ -665,6 +810,8 @@ export const ExchangeTradingClient = {
         low24h: obj.low_24h || '0',
         changePercent24h: obj.change_percentage || '0.00',
         quoteVolume24h: obj.quote_volume || '0',
+        bestBid: obj.highest_bid || undefined,
+        bestAsk: obj.lowest_ask || undefined,
       };
     }
 
@@ -681,6 +828,8 @@ export const ExchangeTradingClient = {
         low24h: String(obj.low ?? '0'),
         changePercent24h: '0.00',
         quoteVolume24h: String(obj.volume ?? '0'),
+        bestBid: obj.bid !== undefined ? String(obj.bid) : undefined,
+        bestAsk: obj.ask !== undefined ? String(obj.ask) : undefined,
       };
     }
 
@@ -702,6 +851,8 @@ export const ExchangeTradingClient = {
         low24h: String(obj.low ?? '0'),
         changePercent24h: chg,
         quoteVolume24h: String(obj.vol ?? '0'),
+        bestBid: obj.buy !== undefined ? String(obj.buy) : undefined,
+        bestAsk: obj.sell !== undefined ? String(obj.sell) : undefined,
       };
     }
 
@@ -744,6 +895,13 @@ export const ExchangeTradingClient = {
         low24h: String(volObj?.min ?? obj.highest_buy_bid ?? '0'),
         changePercent24h: chg,
         quoteVolume24h: String(volObj?.volume ?? '0'),
+        bestBid: obj.highest_buy_bid !== undefined ? String(obj.highest_buy_bid) : undefined,
+        bestAsk:
+          obj.lowest_sell_bid !== undefined
+            ? String(obj.lowest_sell_bid)
+            : obj.lowest_sell_ask !== undefined
+              ? String(obj.lowest_sell_ask)
+              : undefined,
       };
     }
 
@@ -761,12 +919,20 @@ export const ExchangeTradingClient = {
       low24h: String(obj.low ?? '0'),
       changePercent24h: chg,
       quoteVolume24h: String(obj.volume ?? '0'),
+      bestBid: obj.bid !== undefined ? String(obj.bid) : undefined,
+      bestAsk: obj.ask !== undefined ? String(obj.ask) : undefined,
     };
   },
 
   async fetchTradeLimits(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeTradeLimits | null> {
     const symbol = normalizePair(rawSymbol);
+    const cacheKey = `${exchange}:${symbol}`;
+    const cached = tradeLimitsCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > Date.now()) {
+      return cached.value;
+    }
     try {
+      let result: ExchangeTradeLimits | null = null;
       if (exchange === 'POLONIEX') {
         const res = (await proxyFetch(`${BASE_URLS.POLONIEX}/markets/${symbol}`)) as Array<{
           symbol?: string;
@@ -781,7 +947,7 @@ export const ExchangeTradingClient = {
         const entry = Array.isArray(res) ? res[0] : (res as unknown as typeof res[0]);
         const lim = entry?.symbolTradeLimit;
         if (!lim) return null;
-        return {
+        result = {
           symbol,
           priceScale: Number.isFinite(lim.priceScale) ? Number(lim.priceScale) : 6,
           quantityScale: Number.isFinite(lim.quantityScale) ? Number(lim.quantityScale) : 6,
@@ -789,9 +955,7 @@ export const ExchangeTradingClient = {
           minAmount: Number(lim.minAmount || 1) || 1,
           minQuantity: Number(lim.minQuantity || 0) || 0,
         };
-      }
-
-      if (exchange === 'GATE_IO') {
+      } else if (exchange === 'GATE_IO') {
         const obj = (await proxyFetch(`${BASE_URLS.GATE_IO}/api/v4/spot/currency_pairs/${symbol}`)) as {
           amount_precision?: number;
           precision?: number;
@@ -799,7 +963,7 @@ export const ExchangeTradingClient = {
           min_base_amount?: string;
         };
         if (!obj) return null;
-        return {
+        result = {
           symbol,
           priceScale: Number.isFinite(obj.precision) ? Number(obj.precision) : 6,
           quantityScale: Number.isFinite(obj.amount_precision) ? Number(obj.amount_precision) : 4,
@@ -807,17 +971,19 @@ export const ExchangeTradingClient = {
           minAmount: Number(obj.min_quote_amount || 1) || 1,
           minQuantity: Number(obj.min_base_amount || 0) || 0,
         };
+      } else {
+        // Sensible defaults for JPY/INR/BTC/USD markets on Coincheck, YoBit, Bitbns, Zaif
+        const [, quote] = symbol.split('_');
+        if (quote === 'JPY') {
+          result = { symbol, priceScale: 2, quantityScale: 4, amountScale: 0, minAmount: 500, minQuantity: 0 };
+        } else if (quote === 'INR') {
+          result = { symbol, priceScale: 2, quantityScale: 4, amountScale: 2, minAmount: 100, minQuantity: 0 };
+        } else {
+          result = { symbol, priceScale: 8, quantityScale: 4, amountScale: 8, minAmount: 0, minQuantity: 0 };
+        }
       }
-
-      // Sensible defaults for JPY/INR/BTC/USD markets on Coincheck, YoBit, Bitbns, Zaif
-      const [, quote] = symbol.split('_');
-      if (quote === 'JPY') {
-        return { symbol, priceScale: 2, quantityScale: 4, amountScale: 0, minAmount: 500, minQuantity: 0 };
-      }
-      if (quote === 'INR') {
-        return { symbol, priceScale: 2, quantityScale: 4, amountScale: 2, minAmount: 100, minQuantity: 0 };
-      }
-      return { symbol, priceScale: 8, quantityScale: 4, amountScale: 8, minAmount: 0, minQuantity: 0 };
+      tradeLimitsCache.set(cacheKey, { value: result, expiresAtMs: Date.now() + TRADE_LIMITS_TTL_MS });
+      return result;
     } catch {
       return null;
     }
@@ -844,7 +1010,7 @@ export const ExchangeTradingClient = {
         }
         return out;
       };
-      return { asks: parseFlat(obj.asks), bids: parseFlat(obj.bids) };
+      return normalizeOrderBook({ asks: parseFlat(obj.asks), bids: parseFlat(obj.bids) }, 20);
     }
 
     if (exchange === 'GATE_IO') {
@@ -854,10 +1020,10 @@ export const ExchangeTradingClient = {
         asks?: string[][];
         bids?: string[][];
       };
-      return {
+      return normalizeOrderBook({
         asks: (obj.asks || []).filter((x) => x.length >= 2).map((x) => ({ price: x[0], quantity: x[1] })),
         bids: (obj.bids || []).filter((x) => x.length >= 2).map((x) => ({ price: x[0], quantity: x[1] })),
-      };
+      }, 20);
     }
 
     if (exchange === 'COINCHECK') {
@@ -865,10 +1031,10 @@ export const ExchangeTradingClient = {
         asks?: Array<[string | number, string | number]>;
         bids?: Array<[string | number, string | number]>;
       };
-      return {
-        asks: (obj.asks || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-        bids: (obj.bids || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-      };
+      return normalizeOrderBook({
+        asks: (obj.asks || []).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        bids: (obj.bids || []).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      }, 20);
     }
 
     if (exchange === 'YOBIT') {
@@ -877,10 +1043,10 @@ export const ExchangeTradingClient = {
         { asks?: Array<[number | string, number | string]>; bids?: Array<[number | string, number | string]> }
       >;
       const obj = root?.[pairLower] || {};
-      return {
-        asks: (obj.asks || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-        bids: (obj.bids || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-      };
+      return normalizeOrderBook({
+        asks: (obj.asks || []).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+        bids: (obj.bids || []).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      }, 20);
     }
 
     if (exchange === 'BITBNS') {
@@ -896,10 +1062,10 @@ export const ExchangeTradingClient = {
         const bids = Array.isArray(pub?.bids) ? pub.bids : [];
         const asks = Array.isArray(pub?.asks) ? pub.asks : [];
         if (bids.length > 0 || asks.length > 0) {
-          return {
-            asks: asks.slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-            bids: bids.slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-          };
+          return normalizeOrderBook({
+            asks: asks.map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+            bids: bids.map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+          }, 20);
         }
       } catch {
         // Fallback to keyed v1 endpoint below if API key exists
@@ -918,16 +1084,16 @@ export const ExchangeTradingClient = {
             data?: Array<{ rate?: number | string; btc?: number | string }>;
           }>,
         ]);
-        return {
-          asks: (sells?.data || []).slice(0, 20).map((x) => ({
+        return normalizeOrderBook({
+          asks: (sells?.data || []).map((x) => ({
             price: String(x.rate ?? '0'),
             quantity: String(x.btc ?? '0'),
           })),
-          bids: (buys?.data || []).slice(0, 20).map((x) => ({
+          bids: (buys?.data || []).map((x) => ({
             price: String(x.rate ?? '0'),
             quantity: String(x.btc ?? '0'),
           })),
-        };
+        }, 20);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         throw new Error(buildBitbnsAuthHint(msg));
@@ -939,10 +1105,10 @@ export const ExchangeTradingClient = {
       asks?: Array<[number | string, number | string]>;
       bids?: Array<[number | string, number | string]>;
     };
-    return {
-      asks: (obj.asks || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-      bids: (obj.bids || []).slice(0, 20).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
-    };
+    return normalizeOrderBook({
+      asks: (obj.asks || []).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+      bids: (obj.bids || []).map((x) => ({ price: String(x[0]), quantity: String(x[1]) })),
+    }, 20);
   },
 
   async fetchRecentTrades(exchange: ExchangeId, rawSymbol: string): Promise<ExchangeTrade[]> {

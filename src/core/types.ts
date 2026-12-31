@@ -306,6 +306,8 @@ export interface ExchangeTicker {
   low24h: string;
   changePercent24h: string;
   quoteVolume24h: string;
+  bestBid?: string;
+  bestAsk?: string;
 }
 
 export interface OrderBookEntry {
@@ -347,7 +349,7 @@ export const NEM_DEFAULT_TESTNET_URL = 'https://ntn1.dusanjp.com:7891';
 export const DEFAULT_SERVICE_FEE_ADDRESS = 'NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD';
 export const DEFAULT_CONTACT_SHEET_URL =
   'https://script.google.com/macros/s/AKfycbx8utZHcrumpcbcWhCGluszqYVmyXkENH5dqcggQSuskunt119GmAWRHldKMiu3r8T4/exec';
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.7.0';
 
 export const NEM_SEED_NODES: SeedNode[] = [
   { name: 'nem09.symbol-node.com (SSL)', url: NEM_DEFAULT_MAINNET_URL, region: 'ScanXemVault • TLS', network: 'MAINNET', isDefaultSeed: true },

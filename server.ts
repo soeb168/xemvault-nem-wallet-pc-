@@ -13,9 +13,11 @@ dnsSync.setDefaultResultOrder('ipv4first');
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const RAW_PORT = Number(process.env.PORT || 3000);
+const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? RAW_PORT : 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
+const SERVER_VERSION = '1.7.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
@@ -298,7 +300,48 @@ async function readTextLimited(resp: Response, maxBytes = 2_000_000): Promise<st
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+const EXCHANGE_AUTH_HEADER_NAMES = new Set([
+  'key',
+  'signtimestamp',
+  'signature',
+  'timestamp',
+  'sign',
+  'access-key',
+  'access-nonce',
+  'access-signature',
+  'x-bitbns-apikey',
+  'x-bitbns-payload',
+  'x-bitbns-signature',
+]);
+
+function getPublicMarketCacheTtlMs(url: URL, method: string, hasAuthHeaders: boolean): number {
+  if (method !== 'GET' || hasAuthHeaders) return 0;
+  const lowerPath = url.pathname.toLowerCase();
+  if (lowerPath.includes('orderbook') || lowerPath.includes('order_book') || lowerPath.includes('/depth')) {
+    return 1500;
+  }
+  if (lowerPath.includes('candle') || lowerPath.includes('/ohlc')) {
+    return 10_000;
+  }
+  if (lowerPath.includes('ticker') || lowerPath.includes('/trades') || lowerPath.includes('tradedetails')) {
+    return 2000;
+  }
+  // Trade limits & market metadata rarely change
+  if (/^\/markets\/[a-z0-9_]+$/i.test(url.pathname) || /^\/api\/v4\/spot\/currency_pairs\/[a-z0-9_]+$/i.test(url.pathname)) {
+    return 300_000;
+  }
+  return 0;
+}
+
+function getRetryAfterSeconds(bucket: Map<string, { count: number; resetMs: number }>, key: string): number {
+  const entry = bucket.get(key);
+  if (!entry) return 5;
+  return Math.max(1, Math.min(60, Math.ceil((entry.resetMs - Date.now()) / 1000)));
 }
 
 const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
@@ -356,9 +399,15 @@ async function startServer() {
     next();
   });
 
-  // 3) Lightweight in-memory rate limiter for /api/* routes
+  // 3) Lightweight in-memory rate limiters & public market micro-cache (prevents HTTP 429 during live polling)
   const apiHits = new Map<string, { count: number; resetMs: number }>();
-  const sensitiveHits = new Map<string, { count: number; resetMs: number }>();
+  const exchangePublicHits = new Map<string, { count: number; resetMs: number }>();
+  const exchangePrivateHits = new Map<string, { count: number; resetMs: number }>();
+  const contactHits = new Map<string, { count: number; resetMs: number }>();
+  const exchangePublicCache = new Map<string, { status: number; text: string; expiresAtMs: number }>();
+  const exchangeInFlight = new Map<string, Promise<ExchangeHttpResult>>();
+  const MAX_CACHE_ENTRIES = 200;
+
   const checkRate = (bucket: Map<string, { count: number; resetMs: number }>, key: string, max: number, windowMs: number) => {
     const now = Date.now();
     const cur = bucket.get(key);
@@ -375,7 +424,7 @@ async function startServer() {
     return cur.count <= max;
   };
 
-  // 4) Strict Origin, Sec-Fetch-Site, and Electron session-token guard on all /api/* routes
+  // 4) Strict Origin, Sec-Fetch-Site, and fail-closed Electron session-token guard on all /api/* routes
   app.use('/api', (req, res, next) => {
     const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
     if (secFetchSite === 'cross-site') {
@@ -392,23 +441,27 @@ async function startServer() {
       }
     }
 
-    // In Electron desktop mode, require the ephemeral per-launch token injected by main.cjs
-    if (DESKTOP_MODE && LOCAL_ACCESS_TOKEN) {
+    // In Electron desktop mode, strictly require the ephemeral per-launch token (fail-closed)
+    if (DESKTOP_MODE) {
       const providedToken = String(req.headers['x-xemvault-token'] || '').trim();
-      if (!safeTokenEqual(providedToken, LOCAL_ACCESS_TOKEN)) {
+      if (!LOCAL_ACCESS_TOKEN || !safeTokenEqual(providedToken, LOCAL_ACCESS_TOKEN)) {
         res.status(403).json({ error: 'Akses API lokal memerlukan sesi resmi XemVault.' });
         return;
       }
     }
 
     const clientKey = req.socket.remoteAddress || 'local';
-    if (!checkRate(apiHits, clientKey, 240, 60_000)) {
-      res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi sebentar.' });
+    if (!checkRate(apiHits, clientKey, 600, 60_000)) {
+      const retrySec = getRetryAfterSeconds(apiHits, clientKey);
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${retrySec} detik.` });
       return;
     }
-    if (req.path.startsWith('/exchange/') || req.path.startsWith('/contact/')) {
-      if (!checkRate(sensitiveHits, clientKey, 60, 60_000)) {
-        res.status(429).json({ error: 'Batas permintaan tercapai. Tunggu beberapa detik.' });
+    if (req.path.startsWith('/contact/')) {
+      if (!checkRate(contactHits, clientKey, 20, 60_000)) {
+        const retrySec = getRetryAfterSeconds(contactHits, clientKey);
+        res.setHeader('Retry-After', String(retrySec));
+        res.status(429).json({ error: `Batas kirim pesan tercapai. Tunggu ${retrySec} detik.` });
         return;
       }
     }
@@ -417,6 +470,15 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '512kb' }));
+  app.use((err: Error & { status?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && (err.type === 'entity.parse.failed' || err.type === 'entity.too.large')) {
+      res.status(err.type === 'entity.too.large' ? 413 : 400).json({
+        error: err.type === 'entity.too.large' ? 'Ukuran payload melebihi batas aman.' : 'Format JSON permintaan tidak valid.',
+      });
+      return;
+    }
+    next(err);
+  });
 
   // 1) Live Market Price & World FX Rates
   app.get('/api/market/prices', async (_req, res) => {
@@ -657,7 +719,7 @@ async function startServer() {
       try {
         const pageResp = await fetchWithTimeout(
           SCANXEMVAULT_URL,
-          { headers: { Accept: 'text/html', 'User-Agent': 'XemVault-Web/1.6.0' }, redirect: 'manual' },
+          { headers: { Accept: 'text/html', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
           5500,
         );
         if (pageResp.ok) {
@@ -674,7 +736,7 @@ async function startServer() {
             if (scriptUrl.origin === 'https://soeb168.github.io' && scriptUrl.pathname.startsWith('/ScanXemVault/')) {
               const jsResp = await fetchWithTimeout(
                 scriptUrl.toString(),
-                { headers: { Accept: 'application/javascript,text/javascript,*/*', 'User-Agent': 'XemVault-Web/1.6.0' }, redirect: 'manual' },
+                { headers: { Accept: 'application/javascript,text/javascript,*/*', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
                 6000,
               );
               if (jsResp.ok) {
@@ -713,7 +775,7 @@ async function startServer() {
           await assertPublicDnsHost(parsedSeed.hostname);
           const peerResp = await fetchWithTimeout(
             `${seed}/node/peer-list/reachable`,
-            { headers: { Accept: 'application/json', 'User-Agent': 'XemVault-Web/1.6.0' }, redirect: 'manual' },
+            { headers: { Accept: 'application/json', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
             4500,
           );
           if (!peerResp.ok) continue;
@@ -816,86 +878,153 @@ async function startServer() {
       const safeHeaders: Record<string, string> = {
         Accept: 'application/json',
         'Accept-Encoding': 'identity',
-        'User-Agent': 'XemVault/1.6.0',
+        'User-Agent': `XemVault/${SERVER_VERSION}`,
         Connection: 'close',
       };
       const allowedHeaderNames = new Set([
-        'key',
-        'signtimestamp',
-        'signature',
-        'timestamp',
-        'sign',
-        'access-key',
-        'access-nonce',
-        'access-signature',
-        'x-bitbns-apikey',
-        'x-bitbns-payload',
-        'x-bitbns-signature',
+        ...EXCHANGE_AUTH_HEADER_NAMES,
         'content-type',
       ]);
       const allowedContentTypes = new Set([
         'application/json',
         'application/x-www-form-urlencoded',
       ]);
+      let hasAuthHeaders = false;
       if (isPlainObject(headers)) {
         for (const [k, v] of Object.entries(headers)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
           const lk = k.toLowerCase();
           if (!allowedHeaderNames.has(lk) || typeof v !== 'string') continue;
           if (/[\r\n\0]/.test(v) || v.length > 512) continue;
           if (lk === 'content-type') {
             const baseCt = v.split(';')[0].trim().toLowerCase();
             if (!allowedContentTypes.has(baseCt)) continue;
+          } else if (EXCHANGE_AUTH_HEADER_NAMES.has(lk)) {
+            hasAuthHeaders = true;
           }
           safeHeaders[k] = v;
         }
       }
 
-      // Rotate across validated public IPs on transient socket resets (including read ECONNRESET)
-      const maxAttempts = upperMethod === 'GET' ? Math.max(3, Math.min(4, publicIps.length)) : 2;
-      let result: ExchangeHttpResult | null = null;
-      let lastErr: unknown = null;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const targetIp = publicIps[(attempt - 1) % publicIps.length];
-        try {
-          result = await exchangeHttpsRequest({
-            url: parsed,
-            targetIp,
-            method: upperMethod,
-            headers: safeHeaders,
-            body: upperMethod === 'POST' ? body : undefined,
-            timeoutMs: 15000,
-            maxBytes: 1_500_000,
-          });
-          break;
-        } catch (fetchErr) {
-          lastErr = fetchErr;
-          const isExErr = fetchErr instanceof ExchangeRequestError;
-          // Never retry non-idempotent POST/DELETE once the upstream response has started
-          if (upperMethod !== 'GET' && isExErr && fetchErr.requestSent) {
-            throw fetchErr;
-          }
-          const code = isExErr ? String(fetchErr.code || '').toLowerCase() : '';
-          const msg = formatFetchError(fetchErr).toLowerCase();
-          const transient =
-            ['econnreset', 'etimedout', 'epipe', 'econnaborted', 'eai_again', 'und_err_socket'].includes(code) ||
-            msg.includes('fetch failed') ||
-            msg.includes('econnreset') ||
-            msg.includes('socket hang up') ||
-            msg.includes('econnrefused') ||
-            msg.includes('etimedout') ||
-            msg.includes('epipe') ||
-            msg.includes('aborted') ||
-            msg.includes('timeout');
-          if (attempt < maxAttempts && transient) {
-            const delayMs = attempt === 1 ? 250 : attempt === 2 ? 600 : 1100;
-            await new Promise((r) => setTimeout(r, delayMs));
-            continue;
-          }
-          throw fetchErr;
+      // Check short-TTL cache for unsigned public market GET requests before consuming rate budget
+      const cacheTtlMs = getPublicMarketCacheTtlMs(parsed, upperMethod, hasAuthHeaders);
+      const cacheKey = cacheTtlMs > 0 ? parsed.toString() : '';
+      if (cacheKey) {
+        const cached = exchangePublicCache.get(cacheKey);
+        if (cached && cached.expiresAtMs > Date.now()) {
+          res.setHeader('X-XemVault-Cache', 'HIT');
+          res.status(cached.status).type('application/json').send(cached.text || '{}');
+          return;
+        }
+        if (cached) {
+          exchangePublicCache.delete(cacheKey);
         }
       }
-      if (!result) {
-        throw lastErr instanceof Error ? lastErr : new Error('Exchange unreachable');
+
+      // Separate fair rate limits for public market reads vs private signed trading actions
+      const clientKey = req.socket.remoteAddress || 'local';
+      const isPublicRead = upperMethod === 'GET' && !hasAuthHeaders;
+      if (isPublicRead) {
+        if (!checkRate(exchangePublicHits, clientKey, 180, 60_000)) {
+          const retrySec = getRetryAfterSeconds(exchangePublicHits, clientKey);
+          res.setHeader('Retry-After', String(retrySec));
+          res.status(429).json({ error: `Batas permintaan pasar tercapai. Tunggu ${retrySec} detik.` });
+          return;
+        }
+      } else if (!checkRate(exchangePrivateHits, clientKey, 90, 60_000)) {
+        const retrySec = getRetryAfterSeconds(exchangePrivateHits, clientKey);
+        res.setHeader('Retry-After', String(retrySec));
+        res.status(429).json({ error: `Batas permintaan trading tercapai. Tunggu ${retrySec} detik.` });
+        return;
+      }
+
+      const executeUpstream = async (): Promise<ExchangeHttpResult> => {
+        // Rotate across validated public IPs on transient socket resets (including read ECONNRESET)
+        const maxAttempts = upperMethod === 'GET' ? Math.max(3, Math.min(4, publicIps.length)) : 2;
+        let result: ExchangeHttpResult | null = null;
+        let lastErr: unknown = null;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          const targetIp = publicIps[(attempt - 1) % publicIps.length];
+          try {
+            result = await exchangeHttpsRequest({
+              url: parsed,
+              targetIp,
+              method: upperMethod,
+              headers: safeHeaders,
+              body: upperMethod === 'POST' ? body : undefined,
+              timeoutMs: 15000,
+              maxBytes: 1_500_000,
+            });
+            break;
+          } catch (fetchErr) {
+            lastErr = fetchErr;
+            const isExErr = fetchErr instanceof ExchangeRequestError;
+            // Never retry non-idempotent POST/DELETE once the upstream response has started
+            if (upperMethod !== 'GET' && isExErr && fetchErr.requestSent) {
+              throw fetchErr;
+            }
+            const code = isExErr ? String(fetchErr.code || '').toLowerCase() : '';
+            const msg = formatFetchError(fetchErr).toLowerCase();
+            const transient =
+              ['econnreset', 'etimedout', 'epipe', 'econnaborted', 'eai_again', 'und_err_socket'].includes(code) ||
+              msg.includes('fetch failed') ||
+              msg.includes('econnreset') ||
+              msg.includes('socket hang up') ||
+              msg.includes('econnrefused') ||
+              msg.includes('etimedout') ||
+              msg.includes('epipe') ||
+              msg.includes('aborted') ||
+              msg.includes('timeout');
+            if (attempt < maxAttempts && transient) {
+              const delayMs = attempt === 1 ? 250 : attempt === 2 ? 600 : 1100;
+              await new Promise((r) => setTimeout(r, delayMs));
+              continue;
+            }
+            throw fetchErr;
+          }
+        }
+        if (!result) {
+          throw lastErr instanceof Error ? lastErr : new Error('Exchange unreachable');
+        }
+        if (cacheKey && result.status === 200 && result.text) {
+          if (exchangePublicCache.size >= MAX_CACHE_ENTRIES) {
+            const now = Date.now();
+            for (const [k, v] of exchangePublicCache) {
+              if (now >= v.expiresAtMs) exchangePublicCache.delete(k);
+            }
+            if (exchangePublicCache.size >= MAX_CACHE_ENTRIES) {
+              const oldest = exchangePublicCache.keys().next().value;
+              if (oldest) exchangePublicCache.delete(oldest);
+            }
+          }
+          exchangePublicCache.set(cacheKey, {
+            status: result.status,
+            text: result.text,
+            expiresAtMs: Date.now() + cacheTtlMs,
+          });
+        }
+        return result;
+      };
+
+      let result: ExchangeHttpResult;
+      if (cacheKey) {
+        const pending = exchangeInFlight.get(cacheKey);
+        if (pending) {
+          result = await pending;
+          res.setHeader('X-XemVault-Cache', 'COALESCED');
+        } else {
+          const reqPromise = executeUpstream().finally(() => {
+            exchangeInFlight.delete(cacheKey);
+          });
+          exchangeInFlight.set(cacheKey, reqPromise);
+          result = await reqPromise;
+        }
+      } else {
+        result = await executeUpstream();
+      }
+
+      if (result.status === 429) {
+        res.setHeader('Retry-After', '5');
       }
       res.status(result.status).type('application/json').send(result.text || '{}');
     } catch (err) {
@@ -950,10 +1079,10 @@ async function startServer() {
   // 6) GitHub Releases Update Checker
   app.get('/api/update/check', async (req, res) => {
     const currentVersion =
-      String(req.query.currentVersion || '1.6.0')
+      String(req.query.currentVersion || SERVER_VERSION)
         .replace(/^v/i, '')
         .replace(/[^0-9A-Za-z._-]/g, '')
-        .slice(0, 32) || '1.6.0';
+        .slice(0, 32) || SERVER_VERSION;
     try {
       const resp = await fetchWithTimeout(
         'https://api.github.com/repos/soeb168/xemvault-nem-wallet-pc-/releases/latest',
