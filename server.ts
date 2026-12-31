@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import https from 'node:https';
 import dnsSync from 'node:dns';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -120,12 +121,15 @@ function formatFetchError(err: unknown): string {
   return err.message;
 }
 
-async function assertPublicDnsHost(hostname: string): Promise<void> {
+async function resolvePublicIps(hostname: string): Promise<Array<{ address: string; family: 4 | 6 }>> {
   const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (isBlockedHost(clean)) {
     throw new Error('Alamat jaringan internal atau loopback tidak diizinkan');
   }
-  if (net.isIP(clean) !== 0) return;
+  const ipKind = net.isIP(clean);
+  if (ipKind !== 0) {
+    return [{ address: clean, family: ipKind === 6 ? 6 : 4 }];
+  }
   const records = await dns.lookup(clean, { all: true, verbatim: true });
   if (!records.length) {
     throw new Error('Hostname tidak dapat diresolusi');
@@ -135,6 +139,133 @@ async function assertPublicDnsHost(hostname: string): Promise<void> {
       throw new Error('Hostname mengarah ke alamat jaringan internal atau loopback');
     }
   }
+  // Sort IPv4 first to avoid broken IPv6 routes on some cloud/ISP networks
+  return records
+    .map((r) => ({ address: r.address, family: (r.family === 6 ? 6 : 4) as 4 | 6 }))
+    .sort((a, b) => a.family - b.family);
+}
+
+async function assertPublicDnsHost(hostname: string): Promise<void> {
+  await resolvePublicIps(hostname);
+}
+
+interface ExchangeHttpResult {
+  status: number;
+  text: string;
+}
+
+class ExchangeRequestError extends Error {
+  code?: string;
+  requestSent: boolean;
+  constructor(message: string, opts: { code?: string; requestSent: boolean }) {
+    super(message);
+    this.name = 'ExchangeRequestError';
+    this.code = opts.code;
+    this.requestSent = opts.requestSent;
+  }
+}
+
+function exchangeHttpsRequest(params: {
+  url: URL;
+  targetIp: { address: string; family: 4 | 6 };
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+  timeoutMs: number;
+  maxBytes: number;
+}): Promise<ExchangeHttpResult> {
+  const { url, targetIp, method, headers, body, timeoutMs, maxBytes } = params;
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const reqHeaders: Record<string, string> = { ...headers, Host: hostname };
+  const bodyBuf = method === 'POST' && body !== undefined ? Buffer.from(body, 'utf8') : null;
+  if (bodyBuf) {
+    reqHeaders['Content-Length'] = String(bodyBuf.byteLength);
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let requestSent = false;
+    const finishErr = (err: Error, code?: string) => {
+      if (settled) return;
+      settled = true;
+      reject(new ExchangeRequestError(err.message, { code, requestSent }));
+    };
+
+    const req = https.request(
+      {
+        protocol: 'https:',
+        hostname,
+        port: 443,
+        path: `${url.pathname}${url.search}`,
+        method,
+        headers: reqHeaders,
+        servername: hostname,
+        rejectUnauthorized: true,
+        agent: false, // Fresh TLS socket per attempt avoids stale keep-alive ECONNRESET
+        timeout: timeoutMs,
+        lookup: (_host, opts, cb) => {
+          // Pin directly to the already SSRF-verified public IP (blocks DNS rebinding)
+          if (isBlockedHost(targetIp.address)) {
+            cb(new Error('Alamat jaringan internal atau loopback tidak diizinkan'), '', 4);
+            return;
+          }
+          if (opts && typeof opts === 'object' && opts.all) {
+            cb(null, [{ address: targetIp.address, family: targetIp.family }] as unknown as string, targetIp.family);
+            return;
+          }
+          cb(null, targetIp.address, targetIp.family);
+        },
+      },
+      (res) => {
+        requestSent = true;
+        const chunks: Buffer[] = [];
+        let total = 0;
+
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            res.destroy();
+            req.destroy();
+            finishErr(new Error('Respons server melebihi batas ukuran aman'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          resolve({
+            status: res.statusCode || 502,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+
+        res.on('aborted', () => {
+          finishErr(new Error('read ECONNRESET (response aborted)'), 'ECONNRESET');
+        });
+
+        res.on('error', (resErr: NodeJS.ErrnoException) => {
+          finishErr(resErr, resErr.code);
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Timeout koneksi ke server tujuan'));
+    });
+
+    req.on('error', (reqErr: NodeJS.ErrnoException) => {
+      const code = reqErr.code;
+      const msg = code && !reqErr.message.includes(code) ? `${reqErr.message} (${code})` : reqErr.message;
+      finishErr(new Error(msg), code);
+    });
+
+    if (bodyBuf) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
 }
 
 async function readTextLimited(resp: Response, maxBytes = 2_000_000): Promise<string> {
@@ -670,7 +801,7 @@ async function startServer() {
         res.status(403).json({ error: 'Path, port, atau kredensial URL tidak diizinkan' });
         return;
       }
-      await assertPublicDnsHost(normalizedHost);
+      const publicIps = await resolvePublicIps(normalizedHost);
 
       const upperMethod = method.toUpperCase();
       if (!['GET', 'POST', 'DELETE'].includes(upperMethod)) {
@@ -719,44 +850,54 @@ async function startServer() {
         }
       }
 
-      const maxAttempts = upperMethod === 'GET' ? 3 : 1;
-      let upstream: Response | null = null;
+      // Rotate across validated public IPs on transient socket resets (including read ECONNRESET)
+      const maxAttempts = upperMethod === 'GET' ? Math.max(3, Math.min(4, publicIps.length)) : 2;
+      let result: ExchangeHttpResult | null = null;
       let lastErr: unknown = null;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const targetIp = publicIps[(attempt - 1) % publicIps.length];
         try {
-          upstream = await fetchWithTimeout(
-            parsed.toString(),
-            {
-              method: upperMethod,
-              headers: safeHeaders,
-              body: upperMethod === 'POST' ? body : undefined,
-              redirect: 'manual',
-            },
-            15000,
-          );
+          result = await exchangeHttpsRequest({
+            url: parsed,
+            targetIp,
+            method: upperMethod,
+            headers: safeHeaders,
+            body: upperMethod === 'POST' ? body : undefined,
+            timeoutMs: 15000,
+            maxBytes: 1_500_000,
+          });
           break;
         } catch (fetchErr) {
           lastErr = fetchErr;
+          const isExErr = fetchErr instanceof ExchangeRequestError;
+          // Never retry non-idempotent POST/DELETE once the upstream response has started
+          if (upperMethod !== 'GET' && isExErr && fetchErr.requestSent) {
+            throw fetchErr;
+          }
+          const code = isExErr ? String(fetchErr.code || '').toLowerCase() : '';
           const msg = formatFetchError(fetchErr).toLowerCase();
           const transient =
+            ['econnreset', 'etimedout', 'epipe', 'econnaborted', 'eai_again', 'und_err_socket'].includes(code) ||
             msg.includes('fetch failed') ||
             msg.includes('econnreset') ||
+            msg.includes('socket hang up') ||
+            msg.includes('econnrefused') ||
             msg.includes('etimedout') ||
             msg.includes('epipe') ||
-            msg.includes('und_err_socket') ||
+            msg.includes('aborted') ||
             msg.includes('timeout');
           if (attempt < maxAttempts && transient) {
-            await new Promise((r) => setTimeout(r, attempt === 1 ? 350 : 800));
+            const delayMs = attempt === 1 ? 250 : attempt === 2 ? 600 : 1100;
+            await new Promise((r) => setTimeout(r, delayMs));
             continue;
           }
           throw fetchErr;
         }
       }
-      if (!upstream) {
+      if (!result) {
         throw lastErr instanceof Error ? lastErr : new Error('Exchange unreachable');
       }
-      const text = await readTextLimited(upstream, 1_500_000);
-      res.status(upstream.status).type('application/json').send(text || '{}');
+      res.status(result.status).type('application/json').send(result.text || '{}');
     } catch (err) {
       res.status(502).json({ error: formatFetchError(err) });
     }

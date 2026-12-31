@@ -554,7 +554,7 @@ function normalizePair(raw: string): string {
 
 async function proxyFetch(url: string, method = 'GET', headers: Record<string, string> = {}, body?: string) {
   const upper = method.toUpperCase();
-  const maxAttempts = upper === 'GET' ? 2 : 1;
+  const maxAttempts = upper === 'GET' ? 3 : 1;
   let lastError: Error | null = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -565,8 +565,8 @@ async function proxyFetch(url: string, method = 'GET', headers: Record<string, s
       });
       const text = await resp.text();
       if (!resp.ok) {
-        if (attempt < maxAttempts && resp.status === 502) {
-          await new Promise((r) => setTimeout(r, 400));
+        if (attempt < maxAttempts && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+          await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
           continue;
         }
         let detail = text.slice(0, 180);
@@ -586,13 +586,16 @@ async function proxyFetch(url: string, method = 'GET', headers: Record<string, s
             // keep trimmed plain-text snippet
           }
         }
+        if (/econnreset|socket hang up|epipe/i.test(detail)) {
+          detail = `${detail} — Server bursa memutus koneksi sementara. Coba muat ulang beberapa detik lagi.`;
+        }
         throw new Error(`Exchange HTTP ${resp.status}: ${detail}`);
       }
       return text ? JSON.parse(text) : null;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < maxAttempts && /fetch failed|network|timeout/i.test(lastError.message)) {
-        await new Promise((r) => setTimeout(r, 400));
+      if (attempt < maxAttempts && /fetch failed|network|timeout|econnreset|socket hang up|epipe/i.test(lastError.message)) {
+        await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
         continue;
       }
       throw lastError;
