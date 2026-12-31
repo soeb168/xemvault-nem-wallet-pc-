@@ -588,7 +588,7 @@ async function startServer() {
         .slice(0, 32) || '1.3.0';
     try {
       const resp = await fetchWithTimeout(
-        'https://api.github.com/repos/soeb168/xemvault-nem-wallet/releases/latest',
+        'https://api.github.com/repos/soeb168/xemvault-nem-wallet-pc-/releases/latest',
         {
           headers: {
             Accept: 'application/vnd.github+json',

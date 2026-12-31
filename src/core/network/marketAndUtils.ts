@@ -76,17 +76,18 @@ export async function checkLatestGithubRelease(currentVersion: string): Promise<
       return null;
     }
   };
-  const fallbackReleaseUrl = 'https://github.com/soeb168/xemvault-nem-wallet/releases/latest';
-  const apk = (json.assets || []).find(
-    (a) => a.name?.toLowerCase().endsWith('.apk') && safeGithubHttpsUrl(a.browser_download_url, true),
-  );
+  const fallbackReleaseUrl = 'https://github.com/soeb168/xemvault-nem-wallet-pc-/releases/latest';
+  const assets = json.assets || [];
+  const exeOrApk =
+    assets.find((a) => a.name?.toLowerCase().endsWith('.exe') && safeGithubHttpsUrl(a.browser_download_url, true)) ||
+    assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && safeGithubHttpsUrl(a.browser_download_url, true));
   return {
     currentVersion: normalizeVersion(currentVersion),
     latestVersion: normalizeVersion(json.tag_name),
     releaseTitle: (json.name || `XemVault ${json.tag_name}`).slice(0, 120),
     releaseNotes: (json.body || '').slice(0, 600),
     releasePageUrl: safeGithubHttpsUrl(json.html_url) || fallbackReleaseUrl,
-    apkDownloadUrl: safeGithubHttpsUrl(apk?.browser_download_url, true),
+    apkDownloadUrl: safeGithubHttpsUrl(exeOrApk?.browser_download_url, true),
     hasUpdate: isNewerVersion(json.tag_name, currentVersion),
     checkedAtMs: Date.now(),
   };

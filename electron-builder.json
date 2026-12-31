@@ -45,5 +45,28 @@
   "portable": {
     "artifactName": "XemVault-Portable-v${version}.exe"
   },
+  "linux": {
+    "icon": "build-assets/icon-256.png",
+    "executableName": "xemvault",
+    "category": "Finance",
+    "maintainer": "XemVault Open Source <noreply@xemvault.local>",
+    "synopsis": "NEM (XEM) NIS1 Non-Custodial Wallet",
+    "target": [
+      {
+        "target": "AppImage",
+        "arch": ["x64"]
+      },
+      {
+        "target": "deb",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "appImage": {
+    "artifactName": "XemVault-v${version}.AppImage"
+  },
+  "deb": {
+    "artifactName": "XemVault-v${version}.deb"
+  },
   "asar": true
 }

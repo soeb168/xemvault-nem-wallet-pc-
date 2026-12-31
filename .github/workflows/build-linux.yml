@@ -1,0 +1,102 @@
+name: Build Linux AppImage & DEB (XemVault PC)
+
+on:
+  push:
+    branches:
+      - main
+      - pc-web
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gh-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run TypeScript type check
+        run: npm run lint
+
+      - name: Run XemVault security & malware-resilience checks
+        run: npx tsx scripts/security-check.ts
+
+      - name: Build frontend (dist/)
+        run: npm run build
+
+      - name: Bundle production server (dist-server/server.mjs)
+        run: |
+          mkdir -p dist-server
+          npm install --no-save --no-audit --no-fund esbuild electron electron-builder sharp
+          npx esbuild server.ts --bundle --platform=node --format=esm --target=node22 --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" --outfile=dist-server/server.mjs
+
+      - name: Prepare 256x256 Linux app icon
+        run: |
+          mkdir -p build-assets
+          node -e "import('sharp').then(({ default: sharp }) => sharp('public/assets/img_xem_balance_logo.png').resize(256, 256).png().toFile('build-assets/icon-256.png'))"
+
+      - name: Package Linux AppImage & DEB
+        run: npx electron-builder --linux --x64 --config electron-builder.json --publish never
+
+      - name: Generate SHA-256 checksums
+        run: |
+          shopt -s nullglob
+          files=(release/*.AppImage release/*.deb)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No .AppImage or .deb files generated" >&2
+            exit 1
+          fi
+          (cd release && sha256sum *.AppImage *.deb > SHA256SUMS-linux.txt)
+          cat release/SHA256SUMS-linux.txt
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: XemVault-Linux
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/SHA256SUMS-linux.txt
+          retention-days: 30
+
+      - name: Resolve release tag
+        id: release_tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$(echo "$GITHUB_REF_NAME" | xargs)"
+          else
+            ver="$(node -p "require('./package.json').version.trim()")"
+            tag="v${ver}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Attach Linux packages to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: XemVault PC ${{ steps.release_tag.outputs.tag }}
+          make_latest: "true"
+          fail_on_unmatched_files: true
+          files: |
+            release/*.AppImage
+            release/*.deb
+            release/SHA256SUMS-linux.txt
+          generate_release_notes: true
