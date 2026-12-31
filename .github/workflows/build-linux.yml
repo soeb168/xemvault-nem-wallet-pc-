@@ -88,15 +88,45 @@ jobs:
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Attach Linux packages to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.release_tag.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: XemVault PC ${{ steps.release_tag.outputs.tag }}
-          make_latest: "true"
-          fail_on_unmatched_files: true
-          files: |
-            release/*.AppImage
-            release/*.deb
-            release/SHA256SUMS-linux.txt
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_tag.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release/*.AppImage release/*.deb release/SHA256SUMS-linux.txt)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No Linux release files found to upload" >&2
+            exit 1
+          fi
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Creating release $TAG..."
+            gh release create "$TAG" \
+              --target "$COMMIT_SHA" \
+              --title "XemVault PC $TAG" \
+              --generate-notes \
+              --latest || true
+          fi
+
+          # Upload files strictly one at a time with retry/backoff to prevent ETIMEDOUT
+          for f in "${files[@]}"; do
+            size_mb="$(du -m "$f" | cut -f1)"
+            echo "Uploading $f (${size_mb} MB) to $TAG..."
+            uploaded=0
+            for attempt in 1 2 3 4; do
+              if gh release upload "$TAG" "$f" --clobber; then
+                echo "Uploaded $f (attempt $attempt)"
+                uploaded=1
+                break
+              fi
+              wait_sec=$((attempt * 10))
+              echo "Upload failed for $f (attempt $attempt/4). Retrying in ${wait_sec}s..." >&2
+              sleep "$wait_sec"
+            done
+            if [ "$uploaded" -ne 1 ]; then
+              echo "Failed to upload $f after 4 attempts" >&2
+              exit 1
+            fi
+          done

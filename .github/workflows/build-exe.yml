@@ -100,14 +100,49 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Attach EXE to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.release_tag.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: XemVault PC ${{ steps.release_tag.outputs.tag }}
-          make_latest: "true"
-          fail_on_unmatched_files: true
-          files: |
-            release/*.exe
-            release/SHA256SUMS.txt
-          generate_release_notes: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_tag.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @()
+          $files += Get-ChildItem -Path "release" -Filter "*.exe" -File
+          if (Test-Path "release/SHA256SUMS.txt") {
+            $files += Get-Item -Path "release/SHA256SUMS.txt"
+          }
+          if ($files.Count -eq 0) {
+            throw "No Windows release files found to upload"
+          }
+
+          $releaseExists = $false
+          & gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            $releaseExists = $true
+          }
+          if (-not $releaseExists) {
+            Write-Host "Creating release $env:TAG..."
+            & gh release create $env:TAG --target $env:COMMIT_SHA --title "XemVault PC $env:TAG" --generate-notes --latest
+          }
+
+          # Upload files strictly one at a time with retry/backoff to prevent ETIMEDOUT
+          foreach ($f in $files) {
+            $sizeMb = [Math]::Round($f.Length / 1MB, 1)
+            Write-Host "Uploading $($f.FullName) ($sizeMb MB) to $env:TAG..."
+            $uploaded = $false
+            for ($attempt = 1; $attempt -le 4; $attempt++) {
+              & gh release upload $env:TAG $f.FullName --clobber
+              if ($LASTEXITCODE -eq 0) {
+                Write-Host "Uploaded $($f.Name) (attempt $attempt)"
+                $uploaded = $true
+                break
+              }
+              $waitSec = $attempt * 10
+              Write-Host "Upload failed for $($f.Name) (attempt $attempt/4). Retrying in ${waitSec}s..."
+              Start-Sleep -Seconds $waitSec
+            }
+            if (-not $uploaded) {
+              throw "Failed to upload $($f.Name) after 4 attempts"
+            }
+          }
