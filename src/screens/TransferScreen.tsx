@@ -26,6 +26,8 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   const [offMsg, setOffMsg] = useState('');
   const [signedDataHex, setSignedDataHex] = useState('');
   const [signedSigHex, setSignedSigHex] = useState('');
+  const [offNemTime, setOffNemTime] = useState<number | null>(null);
+  const [syncingTime, setSyncingTime] = useState(false);
   const [offResult, setOffResult] = useState('');
 
   useEffect(() => {
@@ -48,6 +50,8 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   }, [receiveAmount, v.activeWallet]);
 
   const parsedMicro = NemAddressValidator.parseXemToMicro(amountStr) || 0;
+  const msgBytes = new TextEncoder().encode(message).length;
+  const msgTooLong = msgBytes > 1024;
   const estFeeMicro = parsedMicro > 0 ? NemAddressValidator.calculateNis1FeeMicro(parsedMicro, message) : 50_000;
 
   const handleSend = async () => {
@@ -131,12 +135,19 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-vault-text-secondary">Pesan / Memo (Opsional, max 1024 byte)</label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-vault-text-secondary">Pesan / Memo (Opsional, max 1024 byte)</label>
+              <span className={`text-[11px] font-mono ${msgTooLong ? 'text-vault-error' : 'text-vault-text-tertiary'}`}>
+                {msgBytes}/1024 byte
+              </span>
+            </div>
             <input
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               placeholder="Tulis catatan atau memo bursa…"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-vault-surface border text-sm text-vault-text focus:outline-none ${
+                msgTooLong ? 'border-vault-error' : 'border-vault-border focus:border-nem-teal'
+              }`}
             />
           </div>
 
@@ -153,7 +164,7 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
 
           <button
             type="button"
-            disabled={v.isBroadcasting || !v.activeWallet?.hasEncryptedKey || !recipient.trim() || !amountStr.trim()}
+            disabled={v.isBroadcasting || !v.activeWallet?.hasEncryptedKey || !recipient.trim() || !amountStr.trim() || msgTooLong}
             onClick={handleSend}
             className="w-full py-3 rounded-xl bg-nem-teal text-slate-950 font-bold text-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
@@ -230,10 +241,39 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
             placeholder="Pesan opsional"
             className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs text-vault-text"
           />
+          <div className="flex items-center justify-between gap-2 text-[11px] bg-vault-surface border border-vault-border rounded-xl px-3 py-2">
+            <span className="text-vault-text-secondary font-mono truncate">
+              {offNemTime ? `Waktu Node: ${NemAddressValidator.formatNemTimestamp(offNemTime)}` : 'Waktu Node: gunakan jam perangkat'}
+            </span>
+            <button
+              type="button"
+              disabled={syncingTime || !v.activeNode}
+              onClick={async () => {
+                setSyncingTime(true);
+                try {
+                  const ts = await v.fetchNetworkTimeSeconds();
+                  setOffNemTime(ts);
+                  setOffResult(`Waktu node disinkronkan: ${NemAddressValidator.formatNemTimestamp(ts)}`);
+                } catch (err) {
+                  setOffResult(err instanceof Error ? err.message : 'Gagal mengambil waktu node');
+                } finally {
+                  setSyncingTime(false);
+                }
+              }}
+              className="text-nem-cyan font-semibold hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {syncingTime ? 'Menyinkronkan…' : 'Ambil Waktu Node'}
+            </button>
+          </div>
           <button
             type="button"
             onClick={async () => {
-              const res = await v.signTransferOffline({ recipient: offRecipient, amountXemStr: offAmount, message: offMsg });
+              const res = await v.signTransferOffline({
+                recipient: offRecipient,
+                amountXemStr: offAmount,
+                message: offMsg,
+                nemTimestamp: offNemTime ?? undefined,
+              });
               if (res.ok && res.signed) {
                 setSignedDataHex(res.signed.dataHex);
                 setSignedSigHex(res.signed.signatureHex);

@@ -10,6 +10,7 @@ import {
   TrendingUp,
   Clock,
   Activity,
+  Search,
 } from 'lucide-react';
 import type {
   ExchangeBalance,
@@ -577,8 +578,12 @@ export const TradingScreen: React.FC = () => {
   const [orderBook, setOrderBook] = useState<ExchangeOrderBook | null>(null);
   const [trades, setTrades] = useState<ExchangeTrade[]>([]);
   const [candles, setCandles] = useState<ExchangeCandle[]>([]);
-  const [chartMode, setChartMode] = useState<ChartMode>('DEPTH');
+  const [chartMode, setChartMode] = useState<ChartMode>('CANDLE');
   const [interval, setIntervalState] = useState<CandleInterval>('1h');
+  const [bookTab, setBookTab] = useState<'BOOK' | 'TRADES'>('BOOK');
+  const [bookSideFilter, setBookSideFilter] = useState<'BOTH' | 'BIDS' | 'ASKS'>('BOTH');
+  const [bottomTab, setBottomTab] = useState<'ORDERS' | 'BALANCES' | 'TRADES' | 'API'>('ORDERS');
+  const [customPairInput, setCustomPairInput] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdatedMs, setLastUpdatedMs] = useState<number>(0);
 
@@ -624,6 +629,22 @@ export const TradingScreen: React.FC = () => {
     setTradeLimits(null);
     setBalances([]);
     setOpenOrders([]);
+    setPriceInput('');
+    setQtyInput('');
+    setErrorMsg(null);
+  };
+
+  const handleSelectSymbol = (nextSymbol: string) => {
+    if (nextSymbol === symbol) return;
+    setSymbol(nextSymbol);
+    setTicker(null);
+    setOrderBook(null);
+    setTrades([]);
+    setCandles([]);
+    setTradeLimits(null);
+    setOpenOrders([]);
+    setPriceInput('');
+    setQtyInput('');
     setErrorMsg(null);
   };
 
@@ -767,6 +788,9 @@ export const TradingScreen: React.FC = () => {
     setApiSecretInput('');
     setShowApiModal(false);
     v.emitToast(`API ${meta.label} disimpan terenkripsi AES-256-GCM`);
+    window.setTimeout(() => {
+      void refreshAccount();
+    }, 50);
   };
 
   const clearApiKeys = () => {
@@ -811,8 +835,8 @@ export const TradingScreen: React.FC = () => {
   const orderBookView = useMemo(() => {
     if (!orderBook) return null;
     const metrics = computeOrderBookMetrics(orderBook, 20, Number(ticker?.lastPrice || 0));
-    const displayAsks = metrics.asksAscending.slice(0, 12);
-    const displayBids = metrics.bidsDescending.slice(0, 12);
+    const displayAsks = metrics.asksAscending.slice(0, bookSideFilter === 'ASKS' ? 16 : 9);
+    const displayBids = metrics.bidsDescending.slice(0, bookSideFilter === 'BIDS' ? 16 : 9);
     if (displayAsks.length === 0 && displayBids.length === 0) return null;
 
     const maxDisplayCum = Math.max(
@@ -835,8 +859,10 @@ export const TradingScreen: React.FC = () => {
       spread: metrics.spread,
       spreadPct: metrics.spreadPct,
       isCrossed: metrics.isCrossed,
+      totalBidQty: metrics.totalBidQty,
+      totalAskQty: metrics.totalAskQty,
     };
-  }, [orderBook, ticker?.lastPrice]);
+  }, [orderBook, ticker?.lastPrice, bookSideFilter]);
 
   const applyQuickPercent = (pct: number) => {
     const quoteBal = Number(balances.find((b) => b.currency.toUpperCase() === quoteAsset)?.available || 0);
@@ -944,91 +970,126 @@ export const TradingScreen: React.FC = () => {
         })}
       </div>
 
-      {/* Quick Pairs */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {meta.quickPairs.map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setSymbol(p)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-medium border cursor-pointer ${
-                symbol === p
-                  ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/50'
-                  : 'bg-vault-card text-vault-text-secondary border-vault-border hover:text-vault-text'
-              }`}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2 text-[11px] font-mono text-vault-text-tertiary">
-          <span>{meta.subtitle}</span>
-          {lastUpdatedMs > 0 && (
-            <span className="inline-flex items-center gap-1">
-              <Clock className="w-3 h-3" />
-              {formatTradeTime(lastUpdatedMs)}
-            </span>
-          )}
-        </div>
-      </div>
+      {/* Market Pair & 24h Ticker Bar */}
+      <VaultCard className="p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="px-2.5 py-1 rounded-lg bg-vault-surface border border-vault-border flex items-center gap-1.5 shrink-0">
+              <span className="text-sm font-extrabold font-mono text-vault-text">
+                {baseAsset}/{quoteAsset}
+              </span>
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-nem-teal-dark text-nem-teal">
+                Spot
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {meta.quickPairs.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => handleSelectSymbol(p)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-mono font-medium border cursor-pointer ${
+                    symbol === p
+                      ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/50'
+                      : 'bg-vault-surface text-vault-text-secondary border-vault-border hover:text-vault-text'
+                  }`}
+                >
+                  {p.replace('_', '/')}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      {/* Live Market Ticker Header */}
-      {ticker && (
-        <VaultCard className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-center">
-          <div className="col-span-2 sm:col-span-1">
-            <div className="text-[11px] text-vault-text-tertiary">Harga Terakhir ({quoteAsset})</div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = customPairInput.trim().toUpperCase().replace(/[/-]/g, '_');
+              if (/^[A-Z0-9]{2,10}_[A-Z0-9]{2,10}$/.test(clean)) {
+                handleSelectSymbol(clean);
+                setCustomPairInput('');
+              } else if (clean) {
+                v.emitToast('Format pair tidak valid. Gunakan contoh: XEM_USDT atau BTC_USDT');
+              }
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <div className="relative">
+              <Search className="w-3 h-3 text-vault-text-tertiary absolute left-2 top-1/2 -translate-y-1/2" />
+              <input
+                value={customPairInput}
+                onChange={(e) => setCustomPairInput(e.target.value)}
+                placeholder="Cari pair (XEM_BTC)"
+                className="w-36 pl-6 pr-2 py-1 rounded-lg bg-vault-surface border border-vault-border text-[11px] font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+            </div>
+            <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono text-vault-text-tertiary pl-1">
+              <span>{meta.subtitle}</span>
+              {lastUpdatedMs > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3" />
+                  {formatTradeTime(lastUpdatedMs)}
+                </span>
+              )}
+            </div>
+          </form>
+        </div>
+
+        {/* Inline 24h Ticker Stats */}
+        <div className="pt-2 border-t border-vault-border grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-2 items-center">
+          <div>
+            <div className="text-[10px] text-vault-text-tertiary">Harga Terakhir ({quoteAsset})</div>
             <div
-              className={`text-lg font-mono font-bold tabular-nums ${
-                Number(ticker.changePercent24h) >= 0 ? 'text-nem-teal' : 'text-vault-error'
+              className={`text-base sm:text-lg font-mono font-extrabold tabular-nums leading-tight ${
+                ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
               }`}
             >
-              {formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale)}
+              {ticker ? formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale) : loadingMarket ? '…' : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">Perubahan 24j</div>
+            <div className="text-[10px] text-vault-text-tertiary">Perubahan 24j</div>
             <div
-              className={`text-sm font-mono font-bold tabular-nums ${
-                Number(ticker.changePercent24h) >= 0 ? 'text-nem-teal' : 'text-vault-error'
+              className={`text-xs font-mono font-bold tabular-nums ${
+                ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
               }`}
             >
-              {Number(ticker.changePercent24h) >= 0 ? '+' : ''}
-              {formatMarketNumber(ticker.changePercent24h, 2, 2)}%
+              {ticker
+                ? `${Number(ticker.changePercent24h) >= 0 ? '+' : ''}${formatMarketNumber(ticker.changePercent24h, 2, 2)}%`
+                : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">Bid / Ask Terbaik</div>
+            <div className="text-[10px] text-vault-text-tertiary">Bid / Ask Terbaik</div>
             <div className="text-[11px] font-mono tabular-nums text-vault-text truncate">
               <span className="text-nem-teal">
-                {formatMarketPrice(orderBookView?.bestBid || ticker.bestBid || 0, tradeLimits?.priceScale)}
+                {formatMarketPrice(orderBookView?.bestBid || ticker?.bestBid || 0, tradeLimits?.priceScale)}
               </span>
               <span className="text-vault-text-tertiary"> / </span>
               <span className="text-vault-error">
-                {formatMarketPrice(orderBookView?.bestAsk || ticker.bestAsk || 0, tradeLimits?.priceScale)}
+                {formatMarketPrice(orderBookView?.bestAsk || ticker?.bestAsk || 0, tradeLimits?.priceScale)}
               </span>
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">Tertinggi 24j</div>
+            <div className="text-[10px] text-vault-text-tertiary">Tertinggi 24j</div>
             <div className="text-xs font-mono tabular-nums text-vault-text">
-              {formatMarketPrice(ticker.high24h, tradeLimits?.priceScale)}
+              {ticker ? formatMarketPrice(ticker.high24h, tradeLimits?.priceScale) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">Terendah 24j</div>
+            <div className="text-[10px] text-vault-text-tertiary">Terendah 24j</div>
             <div className="text-xs font-mono tabular-nums text-vault-text">
-              {formatMarketPrice(ticker.low24h, tradeLimits?.priceScale)}
+              {ticker ? formatMarketPrice(ticker.low24h, tradeLimits?.priceScale) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-vault-text-tertiary">Volume 24j</div>
+            <div className="text-[10px] text-vault-text-tertiary">Volume 24j</div>
             <div className="text-xs font-mono tabular-nums text-vault-text truncate">
-              {formatMarketNumber(ticker.quoteVolume24h, 1, 0)} {quoteAsset}
+              {ticker ? `${formatMarketNumber(ticker.quoteVolume24h, 1, 0)} ${quoteAsset}` : '—'}
             </div>
           </div>
-        </VaultCard>
-      )}
+        </div>
+      </VaultCard>
 
       {errorMsg && (
         <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error flex flex-wrap items-start justify-between gap-2">
@@ -1048,71 +1109,54 @@ export const TradingScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Main Market Terminal Grid: Charts + Trades (Left) & Order Book (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-        <div className="lg:col-span-8 space-y-3.5">
-          {/* Interactive Chart Card */}
-          <VaultCard className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-1 bg-vault-elevated rounded-xl">
+      {/* Main 3-Column Exchange Spot Terminal Grid: Chart (Left) | Order Book (Center) | Order Form (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+        {/* Column 1: Interactive Chart */}
+        <VaultCard className="lg:col-span-6 p-3 space-y-2.5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-vault-border">
+            <div className="flex items-center gap-1">
+              {[
+                { id: 'CANDLE' as ChartMode, label: 'Candlestick', icon: BarChart2 },
+                { id: 'LINE' as ChartMode, label: 'Garis', icon: TrendingUp },
+                { id: 'DEPTH' as ChartMode, label: 'Kedalaman', icon: Layers },
+              ].map((m) => (
                 <button
+                  key={m.id}
                   type="button"
-                  onClick={() => setChartMode('DEPTH')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-                    chartMode === 'DEPTH'
+                  onClick={() => setChartMode(m.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                    chartMode === m.id
                       ? 'bg-nem-teal text-slate-950'
-                      : 'text-vault-text-secondary hover:text-vault-text'
+                      : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated'
                   }`}
                 >
-                  <Layers className="w-3.5 h-3.5" />
-                  Kedalaman
+                  <m.icon className="w-3.5 h-3.5" />
+                  <span>{m.label}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMode('CANDLE')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-                    chartMode === 'CANDLE'
-                      ? 'bg-nem-teal text-slate-950'
-                      : 'text-vault-text-secondary hover:text-vault-text'
-                  }`}
-                >
-                  <BarChart2 className="w-3.5 h-3.5" />
-                  Candlestick
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMode('LINE')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-                    chartMode === 'LINE'
-                      ? 'bg-nem-teal text-slate-950'
-                      : 'text-vault-text-secondary hover:text-vault-text'
-                  }`}
-                >
-                  <TrendingUp className="w-3.5 h-3.5" />
-                  Garis
-                </button>
-              </div>
-
-              {chartMode !== 'DEPTH' && (
-                <div className="flex items-center gap-1">
-                  {INTERVAL_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setIntervalState(opt.id)}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer ${
-                        interval === opt.id
-                          ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/40'
-                          : 'bg-vault-surface text-vault-text-secondary border-vault-border hover:text-vault-text'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              ))}
             </div>
 
+            {chartMode !== 'DEPTH' && (
+              <div className="flex items-center gap-1">
+                {INTERVAL_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setIntervalState(opt.id)}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border cursor-pointer ${
+                      interval === opt.id
+                        ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/40'
+                        : 'bg-vault-surface text-vault-text-secondary border-vault-border hover:text-vault-text'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 flex flex-col justify-center min-h-[260px]">
             {chartMode === 'DEPTH' ? (
               orderBook ? (
                 <DepthChartSvg
@@ -1122,7 +1166,7 @@ export const TradingScreen: React.FC = () => {
                   quote={quoteAsset}
                 />
               ) : (
-                <div className="h-[240px] flex items-center justify-center text-xs text-vault-text-tertiary">
+                <div className="h-[260px] flex items-center justify-center text-xs text-vault-text-tertiary">
                   {loadingMarket ? 'Memuat grafik kedalaman…' : 'Belum ada data order book.'}
                 </div>
               )
@@ -1137,201 +1181,278 @@ export const TradingScreen: React.FC = () => {
                 onSwitchDepth={() => setChartMode('DEPTH')}
               />
             )}
-          </VaultCard>
-
-          {/* Recent Trades Feed */}
-          <VaultCard className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-vault-text">Transaksi Pasar Terbaru ({symbol})</span>
-              <span className="text-[10px] font-mono text-vault-text-tertiary">{trades.length} transaksi</span>
-            </div>
-            {trades.length > 0 ? (
-              <div className="max-h-56 overflow-y-auto">
-                <div className="grid grid-cols-3 text-[10px] font-mono text-vault-text-tertiary pb-1.5 border-b border-vault-border sticky top-0 bg-vault-card">
-                  <span>Harga ({quoteAsset})</span>
-                  <span className="text-right">Jumlah ({baseAsset})</span>
-                  <span className="text-right">Waktu</span>
-                </div>
-                <div className="divide-y divide-vault-border/40 text-xs font-mono tabular-nums">
-                  {trades.slice(0, 20).map((t) => (
-                    <div key={t.id} className="grid grid-cols-3 py-1 hover:bg-vault-elevated/50">
-                      <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
-                        {formatMarketPrice(t.price, tradeLimits?.priceScale)}
-                      </span>
-                      <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
-                      <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="text-xs text-vault-text-tertiary py-5 text-center">
-                {loadingMarket ? 'Memuat riwayat transaksi…' : 'Belum ada data transaksi terbaru dari API publik.'}
-              </div>
-            )}
-          </VaultCard>
-        </div>
-
-        {/* Order Book Panel (Right Column) */}
-        <VaultCard className="lg:col-span-4 space-y-2 flex flex-col">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-vault-text">Order Book ({symbol})</span>
-            <span className="text-[10px] text-vault-text-tertiary">Klik harga untuk isi limit</span>
           </div>
+        </VaultCard>
 
-          {orderBookView ? (
-            <div className="space-y-1.5 text-[11px] font-mono tabular-nums flex-1">
-              <div className="grid grid-cols-3 text-[10px] text-vault-text-tertiary px-1 pb-1 border-b border-vault-border">
-                <span>Harga</span>
-                <span className="text-right">Jumlah</span>
-                <span className="text-right">Total ({quoteAsset})</span>
-              </div>
-
-              {/* Asks */}
-              <div className="space-y-0.5">
-                {orderBookView.asks.map((a, i) => {
-                  const pct = Math.min(100, (a.cum / orderBookView.maxCum) * 100);
-                  return (
-                    <button
-                      key={`a-${i}`}
-                      type="button"
-                      onClick={() => {
-                        setOrderType('LIMIT');
-                        const safeScale = tradeLimits?.priceScale ?? (a.price < 0.0001 ? 8 : 6);
-                        setPriceInput(formatMarketNumber(a.price, safeScale, 0));
-                      }}
-                      className="relative w-full grid grid-cols-3 px-1 py-0.5 rounded overflow-hidden hover:ring-1 hover:ring-vault-error/40 cursor-pointer text-left"
-                    >
-                      <span
-                        className="absolute right-0 top-0 bottom-0 bg-vault-error/15 pointer-events-none"
-                        style={{ width: `${pct.toFixed(1)}%` }}
-                      />
-                      <span className="relative text-vault-error font-semibold">
-                        {formatMarketPrice(a.price, tradeLimits?.priceScale)}
-                      </span>
-                      <span className="relative text-right text-vault-text">{formatMarketQty(a.qty)}</span>
-                      <span className="relative text-right text-vault-text-tertiary">
-                        {formatMarketNumber(a.total, 1, 0)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Last Price & Exact Spread Banner (matches Depth Chart & real exchange terminal) */}
-              <div className="my-1.5 py-2 px-2 rounded-lg bg-vault-surface border border-vault-border flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span
-                    className={`text-sm font-bold tabular-nums ${
-                      ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
+        {/* Column 2: Order Book & Recent Trades */}
+        <VaultCard className="lg:col-span-3 p-3 space-y-2 flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-1 border-b border-vault-border">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setBookTab('BOOK')}
+                className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                  bookTab === 'BOOK' ? 'bg-vault-elevated text-vault-text' : 'text-vault-text-tertiary hover:text-vault-text'
+                }`}
+              >
+                Order Book
+              </button>
+              <button
+                type="button"
+                onClick={() => setBookTab('TRADES')}
+                className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                  bookTab === 'TRADES' ? 'bg-vault-elevated text-vault-text' : 'text-vault-text-tertiary hover:text-vault-text'
+                }`}
+              >
+                Transaksi
+              </button>
+            </div>
+            {bookTab === 'BOOK' && (
+              <div className="flex items-center gap-0.5">
+                {([
+                  { id: 'BOTH', label: '≡' },
+                  { id: 'BIDS', label: 'B' },
+                  { id: 'ASKS', label: 'J' },
+                ] as const).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setBookSideFilter(f.id)}
+                    title={f.id === 'BOTH' ? 'Tampilkan beli & jual' : f.id === 'BIDS' ? 'Hanya order beli' : 'Hanya order jual'}
+                    className={`w-5 h-5 rounded text-[10px] font-bold cursor-pointer border ${
+                      bookSideFilter === f.id
+                        ? f.id === 'BIDS'
+                          ? 'bg-nem-teal-dark border-nem-teal/50 text-nem-teal'
+                          : f.id === 'ASKS'
+                            ? 'bg-vault-error-bg border-vault-error/50 text-vault-error'
+                            : 'bg-vault-elevated border-vault-border text-vault-text'
+                        : 'bg-transparent border-transparent text-vault-text-tertiary hover:text-vault-text'
                     }`}
                   >
-                    {formatMarketPrice(orderBookView.referencePrice, tradeLimits?.priceScale)}
-                  </span>
-                  <div className="text-[9px] text-vault-text-tertiary">
-                    {ticker && Number(ticker.lastPrice) > 0 ? 'Harga Terakhir' : 'Harga Tengah'}
-                  </div>
-                </div>
-                <div className="text-right min-w-0">
-                  <div className="text-[10px] font-semibold text-vault-text-secondary tabular-nums">
-                    Spread {formatSpreadPercent(orderBookView.spreadPct)}
-                  </div>
-                  <div className="text-[9px] text-vault-text-tertiary tabular-nums">
-                    {formatMarketPrice(orderBookView.spread, tradeLimits?.priceScale)} {quoteAsset}
-                  </div>
-                </div>
+                    {f.label}
+                  </button>
+                ))}
               </div>
+            )}
+          </div>
 
-              {/* Bids */}
-              <div className="space-y-0.5">
-                {orderBookView.bids.map((b, i) => {
-                  const pct = Math.min(100, (b.cum / orderBookView.maxCum) * 100);
-                  return (
-                    <button
-                      key={`b-${i}`}
-                      type="button"
-                      onClick={() => {
-                        setOrderType('LIMIT');
-                        const safeScale = tradeLimits?.priceScale ?? (b.price < 0.0001 ? 8 : 6);
-                        setPriceInput(formatMarketNumber(b.price, safeScale, 0));
-                      }}
-                      className="relative w-full grid grid-cols-3 px-1 py-0.5 rounded overflow-hidden hover:ring-1 hover:ring-nem-teal/40 cursor-pointer text-left"
+          {bookTab === 'BOOK' ? (
+            orderBookView ? (
+              <div className="space-y-1 text-[11px] font-mono tabular-nums flex-1 flex flex-col">
+                <div className="grid grid-cols-3 text-[10px] text-vault-text-tertiary px-1 pb-0.5">
+                  <span>Harga ({quoteAsset})</span>
+                  <span className="text-right">Jumlah</span>
+                  <span className="text-right">Total</span>
+                </div>
+
+                {/* Asks */}
+                {bookSideFilter !== 'BIDS' && (
+                  <div className="space-y-0.5">
+                    {orderBookView.asks.map((a, i) => {
+                      const pct = Math.min(100, (a.cum / orderBookView.maxCum) * 100);
+                      return (
+                        <button
+                          key={`a-${i}`}
+                          type="button"
+                          onClick={() => {
+                            setOrderType('LIMIT');
+                            const safeScale = tradeLimits?.priceScale ?? (a.price < 0.0001 ? 8 : 6);
+                            setPriceInput(formatMarketNumber(a.price, safeScale, 0));
+                          }}
+                          className="relative w-full grid grid-cols-3 px-1 py-[3px] rounded overflow-hidden hover:ring-1 hover:ring-vault-error/40 cursor-pointer text-left"
+                        >
+                          <span
+                            className="absolute right-0 top-0 bottom-0 bg-vault-error/15 pointer-events-none"
+                            style={{ width: `${pct.toFixed(1)}%` }}
+                          />
+                          <span className="relative text-vault-error font-semibold truncate">
+                            {formatMarketPrice(a.price, tradeLimits?.priceScale)}
+                          </span>
+                          <span className="relative text-right text-vault-text truncate">{formatMarketQty(a.qty)}</span>
+                          <span className="relative text-right text-vault-text-tertiary truncate">
+                            {formatMarketNumber(a.total, 1, 0)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Mid / Last Price & Spread Strip */}
+                <div className="my-1 py-1.5 px-2 rounded-lg bg-vault-surface border border-vault-border flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span
+                      className={`text-sm font-bold tabular-nums ${
+                        ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
+                      }`}
                     >
-                      <span
-                        className="absolute right-0 top-0 bottom-0 bg-nem-teal/15 pointer-events-none"
-                        style={{ width: `${pct.toFixed(1)}%` }}
-                      />
-                      <span className="relative text-nem-teal font-semibold">
-                        {formatMarketPrice(b.price, tradeLimits?.priceScale)}
-                      </span>
-                      <span className="relative text-right text-vault-text">{formatMarketQty(b.qty)}</span>
-                      <span className="relative text-right text-vault-text-tertiary">
-                        {formatMarketNumber(b.total, 1, 0)}
-                      </span>
-                    </button>
+                      {formatMarketPrice(orderBookView.referencePrice, tradeLimits?.priceScale)}
+                    </span>
+                  </div>
+                  <div className="text-right min-w-0">
+                    <div className="text-[10px] font-semibold text-vault-text-secondary tabular-nums">
+                      Spread {formatSpreadPercent(orderBookView.spreadPct)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bids */}
+                {bookSideFilter !== 'ASKS' && (
+                  <div className="space-y-0.5">
+                    {orderBookView.bids.map((b, i) => {
+                      const pct = Math.min(100, (b.cum / orderBookView.maxCum) * 100);
+                      return (
+                        <button
+                          key={`b-${i}`}
+                          type="button"
+                          onClick={() => {
+                            setOrderType('LIMIT');
+                            const safeScale = tradeLimits?.priceScale ?? (b.price < 0.0001 ? 8 : 6);
+                            setPriceInput(formatMarketNumber(b.price, safeScale, 0));
+                          }}
+                          className="relative w-full grid grid-cols-3 px-1 py-[3px] rounded overflow-hidden hover:ring-1 hover:ring-nem-teal/40 cursor-pointer text-left"
+                        >
+                          <span
+                            className="absolute right-0 top-0 bottom-0 bg-nem-teal/15 pointer-events-none"
+                            style={{ width: `${pct.toFixed(1)}%` }}
+                          />
+                          <span className="relative text-nem-teal font-semibold truncate">
+                            {formatMarketPrice(b.price, tradeLimits?.priceScale)}
+                          </span>
+                          <span className="relative text-right text-vault-text truncate">{formatMarketQty(b.qty)}</span>
+                          <span className="relative text-right text-vault-text-tertiary truncate">
+                            {formatMarketNumber(b.total, 1, 0)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Buy/Sell Depth Ratio */}
+                {(() => {
+                  const totalDepth = orderBookView.totalBidQty + orderBookView.totalAskQty;
+                  const bidPct = totalDepth > 0 ? (orderBookView.totalBidQty / totalDepth) * 100 : 50;
+                  return (
+                    <div className="pt-1.5 mt-auto space-y-1">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-nem-teal font-semibold">B {bidPct.toFixed(0)}%</span>
+                        <span className="text-vault-error font-semibold">J {(100 - bidPct).toFixed(0)}%</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-vault-surface">
+                        <div className="bg-nem-teal h-full transition-all" style={{ width: `${bidPct.toFixed(1)}%` }} />
+                        <div className="bg-vault-error h-full flex-1" />
+                      </div>
+                    </div>
                   );
-                })}
+                })()}
+              </div>
+            ) : (
+              <div className="text-xs text-vault-text-tertiary py-12 text-center">
+                {loadingMarket ? 'Memuat order book…' : 'Order book belum tersedia.'}
+              </div>
+            )
+          ) : trades.length > 0 ? (
+            <div className="max-h-[340px] overflow-y-auto text-[11px] font-mono tabular-nums">
+              <div className="grid grid-cols-3 text-[10px] text-vault-text-tertiary pb-1 border-b border-vault-border sticky top-0 bg-vault-card">
+                <span>Harga</span>
+                <span className="text-right">Jumlah</span>
+                <span className="text-right">Waktu</span>
+              </div>
+              <div className="divide-y divide-vault-border/30">
+                {trades.slice(0, 25).map((t) => (
+                  <div key={t.id} className="grid grid-cols-3 py-1 hover:bg-vault-elevated/50">
+                    <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
+                      {formatMarketPrice(t.price, tradeLimits?.priceScale)}
+                    </span>
+                    <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
+                    <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
+                  </div>
+                ))}
               </div>
             </div>
           ) : (
             <div className="text-xs text-vault-text-tertiary py-12 text-center">
-              {loadingMarket ? 'Memuat order book…' : 'Order book belum tersedia.'}
+              {loadingMarket ? 'Memuat transaksi…' : 'Belum ada data transaksi terbaru.'}
             </div>
           )}
         </VaultCard>
-      </div>
 
-      {/* Order Ticket & Public IP */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        <VaultCard className="space-y-3">
+        {/* Column 3: Spot Order Ticket (Always Visible Alongside Chart & Book) */}
+        <VaultCard className="lg:col-span-3 p-3 space-y-2.5 flex flex-col">
           <div className="flex gap-1 p-1 bg-vault-elevated rounded-xl">
             <button
               type="button"
               onClick={() => setOrderSide('BUY')}
-              className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary'
+              className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary hover:text-vault-text'
               }`}
             >
-              {s.buy} {baseAsset}
+              {s.buy}
             </button>
             <button
               type="button"
               onClick={() => setOrderSide('SELL')}
-              className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                orderSide === 'SELL' ? 'bg-vault-error text-white' : 'text-vault-text-secondary'
+              className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                orderSide === 'SELL' ? 'bg-vault-error text-white' : 'text-vault-text-secondary hover:text-vault-text'
               }`}
             >
-              {s.sell} {baseAsset}
+              {s.sell}
             </button>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {(meta.supportsMarketWithoutPrice ? (['LIMIT', 'MARKET'] as const) : (['LIMIT'] as const)).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setOrderType(t)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                  orderType === t
-                    ? 'border-nem-cyan text-nem-cyan bg-nem-cyan-dark/40'
-                    : 'border-vault-border text-vault-text-secondary'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-            {!meta.supportsMarketWithoutPrice && (
-              <span className="text-[11px] text-vault-text-tertiary">
-                {meta.label} hanya mendukung Limit Order via REST API
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {(meta.supportsMarketWithoutPrice ? (['LIMIT', 'MARKET'] as const) : (['LIMIT'] as const)).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setOrderType(t)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                    orderType === t
+                      ? 'border-nem-cyan text-nem-cyan bg-nem-cyan-dark/40'
+                      : 'border-vault-border text-vault-text-secondary hover:text-vault-text'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+            {isConnected && (
+              <span className="text-[10px] font-mono text-vault-text-tertiary truncate">
+                {orderSide === 'BUY'
+                  ? `${formatMarketNumber(balances.find((b) => b.currency.toUpperCase() === quoteAsset)?.available || 0, 4, 0)} ${quoteAsset}`
+                  : `${formatMarketNumber(balances.find((b) => b.currency.toUpperCase() === baseAsset)?.available || 0, 4, 0)} ${baseAsset}`}
               </span>
             )}
           </div>
 
-          {(orderType === 'LIMIT' || !meta.supportsMarketWithoutPrice) && (
+          {!meta.supportsMarketWithoutPrice && (
+            <p className="text-[10px] text-vault-text-tertiary -mt-1">
+              {meta.label} hanya mendukung Limit Order via REST API.
+            </p>
+          )}
+
+          {(orderType === 'LIMIT' || !meta.supportsMarketWithoutPrice) ? (
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px] text-vault-text-tertiary">
-                <span>Harga Limit ({quoteAsset})</span>
-                <span>Contoh: 1 000,1 · Maks. {tradeLimits?.priceScale ?? 6} des.</span>
+                <span>Harga ({quoteAsset})</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetPrice =
+                      orderSide === 'BUY'
+                        ? orderBookView?.bestAsk || Number(ticker?.lastPrice || 0)
+                        : orderBookView?.bestBid || Number(ticker?.lastPrice || 0);
+                    if (targetPrice > 0) {
+                      const safeScale = tradeLimits?.priceScale ?? (targetPrice < 0.0001 ? 8 : 6);
+                      setPriceInput(formatMarketNumber(targetPrice, safeScale, 0));
+                    }
+                  }}
+                  className="text-[10px] font-semibold text-nem-cyan hover:underline cursor-pointer"
+                >
+                  Terbaik
+                </button>
               </div>
               <input
                 type="text"
@@ -1340,11 +1461,15 @@ export const TradingScreen: React.FC = () => {
                 onChange={(e) => setPriceInput(e.target.value)}
                 placeholder={
                   ticker
-                    ? `Misal: ${formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale)}`
-                    : `Harga (${quoteAsset})`
+                    ? formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale)
+                    : `0.00`
                 }
-                className="w-full px-3 py-2.5 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+                className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
               />
+            </div>
+          ) : (
+            <div className="px-3 py-2 rounded-xl bg-vault-surface border border-dashed border-vault-border text-xs text-vault-text-secondary">
+              Eksekusi otomatis pada harga pasar terbaik.
             </div>
           )}
 
@@ -1360,11 +1485,11 @@ export const TradingScreen: React.FC = () => {
             return (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-vault-text-tertiary">
-                  <span>{isQuoteMarketBuy ? `Total Beli (${quoteAsset})` : `Jumlah (${baseAsset})`}</span>
-                  <span>
+                  <span>{isQuoteMarketBuy ? `Total (${quoteAsset})` : `Jumlah (${baseAsset})`}</span>
+                  <span className="text-[10px]">
                     {isQuoteMarketBuy
-                      ? `${minAmt > 0 ? `Min. ${formatMarketNumber(minAmt, 2, 0)} ${quoteAsset} · ` : ''}Maks. ${scale} des.`
-                      : `${minQty > 0 ? `Min. ${formatMarketNumber(minQty, 2, 0)} ${baseAsset} · ` : ''}Maks. ${scale} des.`}
+                      ? minAmt > 0 ? `Min ${formatMarketNumber(minAmt, 2, 0)}` : `Maks ${scale} des.`
+                      : minQty > 0 ? `Min ${formatMarketNumber(minQty, 2, 0)}` : `Maks ${scale} des.`}
                   </span>
                 </div>
                 <input
@@ -1372,22 +1497,18 @@ export const TradingScreen: React.FC = () => {
                   inputMode="decimal"
                   value={qtyInput}
                   onChange={(e) => setQtyInput(e.target.value)}
-                  placeholder={
-                    isQuoteMarketBuy
-                      ? `Nominal dalam ${quoteAsset}`
-                      : `Jumlah (${baseAsset}), misal: 1 000,1`
-                  }
-                  className="w-full px-3 py-2.5 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+                  placeholder={isQuoteMarketBuy ? `Nominal ${quoteAsset}` : `Jumlah ${baseAsset}`}
+                  className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
                 />
 
                 {/* Quick Percent Selector */}
-                <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                <div className="grid grid-cols-4 gap-1">
                   {[0.25, 0.5, 0.75, 1].map((pct) => (
                     <button
                       key={pct}
                       type="button"
                       onClick={() => applyQuickPercent(pct)}
-                      className="py-1 rounded-lg bg-vault-elevated border border-vault-border text-[11px] font-mono text-vault-text-secondary hover:text-nem-teal hover:border-nem-teal/40 cursor-pointer"
+                      className="py-1 rounded-lg bg-vault-elevated border border-vault-border text-[10px] font-mono font-semibold text-vault-text-secondary hover:text-nem-teal hover:border-nem-teal/40 cursor-pointer"
                     >
                       {Math.round(pct * 100)}%
                     </button>
@@ -1395,144 +1516,96 @@ export const TradingScreen: React.FC = () => {
                 </div>
 
                 {isQuoteMarketBuy && (
-                  <p className="text-[11px] text-nem-gold leading-snug">
-                    {meta.label} Market Buy memakai nominal <strong>{quoteAsset}</strong> (bukan {baseAsset})
-                    {minAmt > 0 ? `. Minimal ${formatMarketNumber(minAmt, 2, 0)} ${quoteAsset}.` : '.'}
+                  <p className="text-[10px] text-nem-gold leading-snug">
+                    Market Buy {meta.label} memakai nominal <strong>{quoteAsset}</strong>
+                    {minAmt > 0 ? ` (min. ${formatMarketNumber(minAmt, 2, 0)})` : ''}.
                   </p>
                 )}
-                {estTotal > 0 && (
-                  <p className="text-[11px] font-mono text-vault-text-secondary">
-                    Estimasi total: <strong>{formatMarketNumber(estTotal, 4, 1)} {quoteAsset}</strong>{' '}
-                    {minAmt > 0 && estTotal < minAmt && (
-                      <span className="text-vault-error">
-                        (di bawah min. {formatMarketNumber(minAmt, 2, 0)} {quoteAsset})
-                      </span>
-                    )}
+
+                <div className="px-2.5 py-2 rounded-xl bg-vault-surface border border-vault-border flex items-center justify-between text-[11px] font-mono">
+                  <span className="text-vault-text-tertiary">Total Est.</span>
+                  <span className="text-vault-text font-semibold truncate">
+                    {estTotal > 0 ? `${formatMarketNumber(estTotal, 4, 1)} ${quoteAsset}` : `— ${quoteAsset}`}
+                  </span>
+                </div>
+                {estTotal > 0 && minAmt > 0 && estTotal < minAmt && (
+                  <p className="text-[10px] text-vault-error font-mono">
+                    Di bawah min. {formatMarketNumber(minAmt, 2, 0)} {quoteAsset}
                   </p>
                 )}
               </div>
             );
           })()}
 
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleSubmitOrder}
-            className={`w-full py-2.5 rounded-xl font-bold text-sm cursor-pointer disabled:opacity-50 ${
-              orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'bg-vault-error text-white'
-            }`}
-          >
-            {isConnected
-              ? submitting
-                ? 'Mengirim…'
-                : `${orderSide === 'BUY' ? s.buy : s.sell} ${symbol}`
-              : `Hubungkan API Key ${meta.label}`}
-          </button>
+          <div className="mt-auto space-y-2 pt-1">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleSubmitOrder}
+              className={`w-full py-2.5 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50 ${
+                orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'bg-vault-error text-white'
+              }`}
+            >
+              {isConnected
+                ? submitting
+                  ? 'Mengirim…'
+                  : `${orderSide === 'BUY' ? s.buy : s.sell} ${baseAsset}`
+                : `Hubungkan API ${meta.label}`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setBottomTab('API')}
+              className="w-full py-1.5 rounded-lg bg-vault-surface border border-vault-border text-[10px] text-vault-text-secondary hover:text-vault-text flex items-center justify-between px-2.5 cursor-pointer"
+            >
+              <span className="truncate">{isConnected ? `API ${meta.label} Terhubung` : 'API Belum Terhubung'}</span>
+              <span className="font-mono text-nem-cyan shrink-0">IP / API →</span>
+            </button>
+          </div>
         </VaultCard>
+      </div>
 
-        <div className="space-y-3.5">
-          {/* Public IP Whitelist Box */}
-          <VaultCard className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="p-2 rounded-xl bg-nem-cyan-dark text-nem-cyan shrink-0">
-                <Globe className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-vault-text">Alamat IP Whitelist API</div>
-                <div className="text-xs font-mono text-vault-text-secondary truncate">
-                  {publicIpv4 || publicIpv6 || (loadingIp ? 'Mendeteksi IP…' : 'Belum terdeteksi')}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {(publicIpv4 || publicIpv6) && (
-                <CopyInlineButton value={publicIpv4 || publicIpv6 || ''} label="Salin IP" onCopied={v.emitToast} />
-              )}
+      {/* Bottom Tabbed Account & Market Panel (Matches Standard Exchange Terminals) */}
+      <VaultCard className="p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-vault-border pb-2">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {[
+              { id: 'ORDERS' as const, label: `Order Terbuka (${openOrders.length})` },
+              { id: 'BALANCES' as const, label: `Saldo Aset (${balances.length})` },
+              { id: 'TRADES' as const, label: `Transaksi Pasar (${trades.length})` },
+              { id: 'API' as const, label: 'IP Whitelist & API' },
+            ].map((t) => (
               <button
+                key={t.id}
                 type="button"
-                onClick={() => void refreshPublicIp()}
-                className="p-1.5 rounded-lg bg-vault-elevated border border-vault-border text-vault-text-secondary hover:text-vault-text cursor-pointer"
-                aria-label="Deteksi ulang IP publik"
+                onClick={() => setBottomTab(t.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                  bottomTab === t.id
+                    ? 'bg-nem-teal-dark text-nem-teal border border-nem-teal/40'
+                    : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+                }`}
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingIp ? 'animate-spin' : ''}`} />
+                {t.label}
               </button>
-            </div>
-          </VaultCard>
+            ))}
+          </div>
 
-          {/* Balances & Open Orders */}
-          {isConnected ? (
-            <VaultCard className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-bold text-vault-text">Saldo & Order Terbuka ({meta.label})</div>
-                <button
-                  type="button"
-                  onClick={() => void refreshAccount()}
-                  className="text-xs text-nem-cyan hover:underline cursor-pointer"
-                >
-                  {loadingAccount ? 'Memuat…' : 'Muat Saldo'}
-                </button>
-              </div>
-              {balances.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {balances.map((b) => (
-                    <div key={b.currency} className="p-2.5 rounded-xl bg-vault-surface border border-vault-border text-xs">
-                      <div className="font-bold text-vault-text">{b.currency}</div>
-                      <div className="font-mono text-nem-teal truncate">
-                        {formatMarketNumber(b.available, 4, 1)}
-                      </div>
-                      {Number(b.locked) > 0 && (
-                        <div className="text-[10px] font-mono text-vault-text-tertiary truncate">
-                          Terkunci: {formatMarketNumber(b.locked, 4, 1)}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-vault-text-tertiary">
-                  Klik &ldquo;Muat Saldo&rdquo; untuk membaca saldo &amp; order terbuka dari {meta.label}.
-                </p>
-              )}
-              {openOrders.length > 0 && (
-                <div className="space-y-1.5 pt-2 border-t border-vault-border">
-                  {openOrders.map((o) => (
-                    <div
-                      key={o.orderId}
-                      className="flex items-center justify-between text-xs p-2 rounded-lg bg-vault-surface border border-vault-border"
-                    >
-                      <span className="font-mono text-vault-text">
-                        <span className={o.side === 'BUY' ? 'text-nem-teal font-bold' : 'text-vault-error font-bold'}>
-                          {o.side}
-                        </span>{' '}
-                        {formatMarketQty(o.quantity)} @ {formatMarketPrice(o.price, tradeLimits?.priceScale)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const creds = await loadDecryptedCreds();
-                          if (!creds) return;
-                          try {
-                            await ExchangeTradingClient.cancelOrder(exchange, creds, o.orderId, o.symbol);
-                            v.emitToast('Order dibatalkan');
-                            await refreshAccount();
-                          } catch (err) {
-                            setErrorMsg(err instanceof Error ? err.message : 'Gagal membatalkan order');
-                          }
-                        }}
-                        className="text-vault-error hover:underline cursor-pointer"
-                      >
-                        Batal
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </VaultCard>
-          ) : (
-            <VaultCard className="space-y-2">
-              <div className="text-sm font-bold text-vault-text">Hubungkan Akun {meta.label}</div>
-              <p className="text-xs text-vault-text-secondary leading-relaxed">
-                {meta.apiHint} Kredensial dienkripsi lokal AES-256-GCM dan tidak pernah disimpan di server luar.
+          {isConnected && (bottomTab === 'ORDERS' || bottomTab === 'BALANCES') && (
+            <button
+              type="button"
+              onClick={() => void refreshAccount()}
+              className="text-xs font-semibold text-nem-cyan hover:underline cursor-pointer shrink-0"
+            >
+              {loadingAccount ? 'Memuat…' : 'Muat Saldo & Order'}
+            </button>
+          )}
+        </div>
+
+        {bottomTab === 'ORDERS' && (
+          !isConnected ? (
+            <div className="py-6 text-center space-y-2">
+              <p className="text-xs text-vault-text-secondary">
+                Hubungkan API Key {meta.label} untuk melihat dan membatalkan order terbuka Anda.
               </p>
               <button
                 type="button"
@@ -1541,10 +1614,176 @@ export const TradingScreen: React.FC = () => {
               >
                 Atur API Key {meta.label}
               </button>
-            </VaultCard>
-          )}
-        </div>
-      </div>
+            </div>
+          ) : openOrders.length === 0 ? (
+            <div className="py-6 text-center text-xs text-vault-text-tertiary">
+              Tidak ada order terbuka untuk {symbol}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs font-mono">
+                <thead>
+                  <tr className="text-[10px] text-vault-text-tertiary border-b border-vault-border text-left">
+                    <th className="py-1.5 pr-3">Pair</th>
+                    <th className="py-1.5 pr-3">Sisi</th>
+                    <th className="py-1.5 pr-3">Tipe</th>
+                    <th className="py-1.5 pr-3 text-right">Harga</th>
+                    <th className="py-1.5 pr-3 text-right">Jumlah</th>
+                    <th className="py-1.5 pr-3">Status</th>
+                    <th className="py-1.5 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-vault-border/40">
+                  {openOrders.map((o) => (
+                    <tr key={o.orderId} className="hover:bg-vault-elevated/40">
+                      <td className="py-2 pr-3 font-semibold text-vault-text">{o.symbol}</td>
+                      <td className={`py-2 pr-3 font-bold ${o.side === 'BUY' ? 'text-nem-teal' : 'text-vault-error'}`}>
+                        {o.side}
+                      </td>
+                      <td className="py-2 pr-3 text-vault-text-secondary">{o.type}</td>
+                      <td className="py-2 pr-3 text-right text-vault-text">{formatMarketPrice(o.price, tradeLimits?.priceScale)}</td>
+                      <td className="py-2 pr-3 text-right text-vault-text">{formatMarketQty(o.quantity)}</td>
+                      <td className="py-2 pr-3 text-vault-text-tertiary">{o.status}</td>
+                      <td className="py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const creds = await loadDecryptedCreds();
+                            if (!creds) return;
+                            try {
+                              await ExchangeTradingClient.cancelOrder(exchange, creds, o.orderId, o.symbol);
+                              v.emitToast('Order dibatalkan');
+                              await refreshAccount();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Gagal membatalkan order');
+                            }
+                          }}
+                          className="text-vault-error hover:underline font-semibold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        )}
+
+        {bottomTab === 'BALANCES' && (
+          !isConnected ? (
+            <div className="py-6 text-center space-y-2">
+              <p className="text-xs text-vault-text-secondary">
+                Hubungkan API Key {meta.label} untuk memuat saldo spot Anda.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowApiModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-nem-teal text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                Atur API Key {meta.label}
+              </button>
+            </div>
+          ) : balances.length === 0 ? (
+            <div className="py-6 text-center text-xs text-vault-text-tertiary">
+              Klik &ldquo;Muat Saldo &amp; Order&rdquo; untuk membaca saldo dari {meta.label}.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              {balances.map((b) => (
+                <div key={b.currency} className="p-2.5 rounded-xl bg-vault-surface border border-vault-border text-xs">
+                  <div className="font-bold text-vault-text">{b.currency}</div>
+                  <div className="font-mono text-nem-teal truncate">
+                    {formatMarketNumber(b.available, 4, 1)}
+                  </div>
+                  {Number(b.locked) > 0 && (
+                    <div className="text-[10px] font-mono text-vault-text-tertiary truncate">
+                      Terkunci: {formatMarketNumber(b.locked, 4, 1)}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )
+        )}
+
+        {bottomTab === 'TRADES' && (
+          trades.length > 0 ? (
+            <div className="max-h-60 overflow-y-auto">
+              <div className="grid grid-cols-3 text-[10px] font-mono text-vault-text-tertiary pb-1.5 border-b border-vault-border sticky top-0 bg-vault-card">
+                <span>Harga ({quoteAsset})</span>
+                <span className="text-right">Jumlah ({baseAsset})</span>
+                <span className="text-right">Waktu</span>
+              </div>
+              <div className="divide-y divide-vault-border/40 text-xs font-mono tabular-nums">
+                {trades.slice(0, 30).map((t) => (
+                  <div key={t.id} className="grid grid-cols-3 py-1 hover:bg-vault-elevated/50">
+                    <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
+                      {formatMarketPrice(t.price, tradeLimits?.priceScale)}
+                    </span>
+                    <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
+                    <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="py-6 text-center text-xs text-vault-text-tertiary">
+              {loadingMarket ? 'Memuat riwayat transaksi…' : 'Belum ada data transaksi terbaru dari API publik.'}
+            </div>
+          )
+        )}
+
+        {bottomTab === 'API' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 rounded-xl bg-nem-cyan-dark text-nem-cyan shrink-0">
+                  <Globe className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-vault-text">Alamat IP Whitelist API</div>
+                  <div className="text-xs font-mono text-vault-text-secondary truncate">
+                    {publicIpv4 || publicIpv6 || (loadingIp ? 'Mendeteksi IP…' : 'Belum terdeteksi')}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {(publicIpv4 || publicIpv6) && (
+                  <CopyInlineButton value={publicIpv4 || publicIpv6 || ''} label="Salin IP" onCopied={v.emitToast} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => void refreshPublicIp()}
+                  className="p-1.5 rounded-lg bg-vault-elevated border border-vault-border text-vault-text-secondary hover:text-vault-text cursor-pointer"
+                  aria-label="Deteksi ulang IP publik"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingIp ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-vault-surface border border-vault-border flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-vault-text">
+                  {isConnected ? `API Key ${meta.label} Aktif` : `Hubungkan Akun ${meta.label}`}
+                </div>
+                <p className="text-[11px] text-vault-text-secondary leading-snug mt-0.5">
+                  {meta.apiHint} Terenkripsi lokal AES-256-GCM.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowApiModal(true)}
+                className="px-3.5 py-2 rounded-xl bg-nem-teal text-slate-950 text-xs font-bold cursor-pointer shrink-0"
+              >
+                {isConnected ? 'Kelola API' : 'Atur API Key'}
+              </button>
+            </div>
+          </div>
+        )}
+      </VaultCard>
 
       <ModalSheet
         open={showApiModal}

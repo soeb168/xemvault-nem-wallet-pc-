@@ -204,9 +204,11 @@ export const NemNisClient = {
   },
 
   async getMosaicSupply(baseUrl: string, namespaceId: string, name: string): Promise<NisMosaicSupplyResponse> {
-    const ns = encodeURIComponent(namespaceId.trim().toLowerCase());
-    const nm = encodeURIComponent(name.trim().toLowerCase());
-    const res = await nisProxy<NisMosaicSupplyResponse>(baseUrl, `/mosaic/supply?mosaicId.namespaceId=${ns}&mosaicId.name=${nm}`);
+    const ns = namespaceId.trim().toLowerCase();
+    const nm = name.trim().toLowerCase();
+    if (!ns || !nm) throw new Error('Namespace dan nama mosaic wajib diisi');
+    const mosaicId = encodeURIComponent(`${ns}:${nm}`);
+    const res = await nisProxy<NisMosaicSupplyResponse>(baseUrl, `/mosaic/supply?mosaicId=${mosaicId}`);
     if (!res.ok || !res.data) throw new Error(res.error || 'Mosaic tidak ditemukan');
     return res.data;
   },

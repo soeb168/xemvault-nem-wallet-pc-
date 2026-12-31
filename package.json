@@ -1,6 +1,6 @@
 {
   "name": "xemvault-nem-wallet",
-  "version": "1.7.0",
+  "version": "1.9.0",
   "description": "Wallet NEM (XEM) NIS1 non-custodial dengan enkripsi Keystore AES-256-GCM dan perlindungan pasca-kuantum.",
   "author": "XemVault Open Source",
   "main": "electron/main.cjs",

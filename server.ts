@@ -17,7 +17,7 @@ const RAW_PORT = Number(process.env.PORT || 3000);
 const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? RAW_PORT : 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '1.7.0';
+const SERVER_VERSION = '1.9.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Dices,
@@ -82,9 +82,22 @@ export const CasinoLotteryScreen: React.FC<{
   const [previewDraw, setPreviewDraw] = useState<number[]>([]);
   const [latestRound, setLatestRound] = useState<LotteryRound | null>(null);
   const [history, setHistory] = useState<LotteryRound[]>(() => loadHistory());
+  const drawIntervalRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   const prizeWallet = SupportDonationConfig.LOTTERY_PRIZE_WALLET_ADDRESS.trim();
   const githubUrl = SupportDonationConfig.LOTTERY_GITHUB_URL;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (drawIntervalRef.current !== null) {
+        window.clearInterval(drawIntervalRef.current);
+        drawIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -118,17 +131,31 @@ export const CasinoLotteryScreen: React.FC<{
     setDrawing(true);
     let ticks = 0;
     const maxTicks = 12;
-    const interval = window.setInterval(() => {
+    if (drawIntervalRef.current !== null) {
+      window.clearInterval(drawIntervalRef.current);
+    }
+    drawIntervalRef.current = window.setInterval(() => {
+      if (!mountedRef.current) {
+        if (drawIntervalRef.current !== null) {
+          window.clearInterval(drawIntervalRef.current);
+          drawIntervalRef.current = null;
+        }
+        return;
+      }
       ticks += 1;
       setPreviewDraw(drawSecureUniqueNumbers(PICK_COUNT, MAX_NUMBER));
       if (ticks >= maxTicks) {
-        window.clearInterval(interval);
+        if (drawIntervalRef.current !== null) {
+          window.clearInterval(drawIntervalRef.current);
+          drawIntervalRef.current = null;
+        }
         const finalDraw = drawSecureUniqueNumbers(PICK_COUNT, MAX_NUMBER);
         const matches = selected.filter((n) => finalDraw.includes(n));
         const ts = Date.now();
         const nextNum = (history[0]?.roundNumber || 0) + 1;
         const hashInput = `XEMVAULT_LOTTERY_BETA|R${nextNum}|${ts}|P:${selected.join(',')}|D:${finalDraw.join(',')}`;
         void computeRoundHash(hashInput).then((hash) => {
+          if (!mountedRef.current) return;
           const round: LotteryRound = {
             id: `${ts}-${nextNum}`,
             roundNumber: nextNum,

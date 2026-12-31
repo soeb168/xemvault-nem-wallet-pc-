@@ -1,6 +1,6 @@
-# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.7.0
+# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.9.0
 
-> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v1.7.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
+> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v1.9.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
 
 - **Tanggal Uji**: 31 Desember 2026
 - **Skrip Uji**: `npx tsx scripts/security-check.ts`
@@ -35,7 +35,7 @@
 | `RATE-01` | Perlindungan Anti-429 | Micro-cache publik, *request coalescing*, pemisahan limit & cooldown otomatis | **PASS** | Cache=`true`, Coalesce=`true`, SplitLimit=`true`, RetryAfter=`true`, ClientDedup=`true`, Backoff=`true` |
 | `DESKTOP-01` | Hardening Server & Desktop | *Fail-closed* token desktop, handler JSON aman, anti-prototype pollution & timing-safe | **PASS** | FailClosed=`true`, JsonErr=`true`, ProtoGuard=`true`, PortBounds=`true`, TimingSafe=`true` |
 | `ENV-01` | Kebersihan Konfigurasi | Tanpa kebocoran variabel internal sebagai prompt rahasia pengguna | **PASS** | Tidak ada `.env.example` yang meminta secret internal |
-| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `1.7.0` |
+| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `1.9.0` |
 | `SSRF-02` | Ketahanan SSRF Lanjutan | Blokir bypass hex, desimal, oktal, IPv6, metadata & kredensial URL | **PASS** | **8/8 vektor bypass SSRF diblokir** |
 
 ## 2. Penguatan Keamanan Terbaru (`server.ts` & Client)
@@ -56,8 +56,19 @@
 - Paket diperiksa: **246 paket**
 - Hasil: **No vulnerabilities found (0 kerentanan diketahui)**
 
-## 4. Ringkasan Pembaruan Rilis v1.7.0
+## 4. Ringkasan Pembaruan Rilis v1.9.0
 
+- **Terminal Spot Trading 3 Kolom Standar Bursa**: Menata ulang menu Trading agar setara dengan terminal pasar spot di ke-6 bursa (Poloniex, Gate.io, Coincheck, YoBit, Bitbns, Zaif): bar atas gabungan pair + pencarian pair kustom + statistik 24 jam, area utama **Grafik (Candlestick default / Garis / Kedalaman)**, **Order Book & Transaksi Pasar** (filter Semua/Beli/Jual + rasio kedalaman), serta **Form Order Beli/Jual** (saldo tersedia, tombol harga **Terbaik**, persentase cepat, estimasi total) dalam satu layar.
+- **Panel Tab Bawah Terpadu**: Menggabungkan **Order Terbuka**, **Saldo Aset**, **Transaksi Pasar**, dan **IP Whitelist & API** dalam panel tab bawah yang rapi.
+
+### Riwayat Rilis Sebelumnya (v1.8.0)
+
+- **Perbaikan Endpoint Mosaic Supply (`nem:xem` & Mosaic Kustom)**: Mengubah parameter query `/mosaic/supply` ke format standar NIS1 `?mosaicId=namespace:name` sehingga tidak lagi mengembalikan HTTP 500.
+- **Penyempurnaan Menu Ekosistem NEM**: Menambahkan penanganan error menyeluruh, status kosong yang jelas, penanganan namespace sistem bawaan `nem`, daftar cosignatory pada inspektor Multisig, validasi & reset file pada Apostille, serta pemuatan otomatis blok terbaru dan detail TX/blok di Explorer.
+- **Peningkatan Menu Transfer & Offline Signing**: Menambahkan penghitung dan validasi batas pesan 1024 byte UTF-8 serta tombol **Ambil Waktu Node** langsung di tab tanda tangan offline.
+- **Stabilitas Trading, Lotere, Pengaturan & Audit**: Reset data pasar saat berpindah pasangan, sinkronisasi saldo otomatis setelah menyimpan API Key, pembersihan timer undian Lotere saat keluar layar, tautan formulir Hubungi Kami yang aman di dalam aplikasi, serta pembaruan audit keamanan mencakup ke-6 bursa trading.
+
+### Riwayat Rilis Sebelumnya (v1.7.0)
 - **Kebersihan Variabel Lingkungan**: Menghapus `.env.example` yang sebelumnya memicu permintaan nilai rahasia palsu untuk variabel opsional internal (`HOST`, `DIST_DIR`, `XEMVAULT_DESKTOP`, `XEMVAULT_LOCAL_TOKEN`). Seluruh nilai bawaan dikelola aman langsung di `server.ts`.
 - **Perbaikan Total `Exchange HTTP 429`**: Menambahkan *micro-cache* memori berbatas (1,5–10 detik untuk data pasar publik, 5 menit untuk batas trading), *in-flight request coalescing*, pemisahan kuota laju antara pembacaan publik (180/mnt), trading terautentikasi (90/mnt), dan formulir kontak (20/mnt), header `Retry-After`, cache `tradeLimits` sisi klien (10 menit), deduplikasi request paralel, serta *cooldown backoff* otomatis 15 detik di layar Trading.
 - **Keseragaman Order Book & Spread di 6 Bursa**: Fungsi bersama `normalizeOrderBook`, `computeOrderBookMetrics`, dan `formatSpreadPercent` menyelaraskan urutan bid/ask, agregasi level harga duplikat, guard *crossed-book*, serta presisi spread adaptif (hingga 4 desimal untuk pasangan ketat seperti `BTC_USDT`). Panel Order Book kini menampilkan **Harga Terakhir** beserta spread absolut & persen yang identik dengan grafik kedalaman dan bursa aslinya, serta kartu Ticker menampilkan **Bid / Ask Terbaik**.

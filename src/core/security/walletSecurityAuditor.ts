@@ -155,15 +155,21 @@ export const WalletSecurityAuditor = {
     });
 
     // 7. Exchange API key isolation
-    const polConfigured = Boolean(prefs.poloniexApiKeyEnc && prefs.poloniexApiSecretEnc);
-    const gateConfigured = Boolean(prefs.gateIoApiKeyEnc && prefs.gateIoApiSecretEnc);
+    const configuredExchanges = [
+      prefs.poloniexApiKeyEnc && prefs.poloniexApiSecretEnc ? 'Poloniex' : null,
+      prefs.gateIoApiKeyEnc && prefs.gateIoApiSecretEnc ? 'Gate.io' : null,
+      prefs.coincheckApiKeyEnc && prefs.coincheckApiSecretEnc ? 'Coincheck' : null,
+      prefs.yobitApiKeyEnc && prefs.yobitApiSecretEnc ? 'YoBit' : null,
+      prefs.bitbnsApiKeyEnc && prefs.bitbnsApiSecretEnc ? 'Bitbns' : null,
+      prefs.zaifApiKeyEnc && prefs.zaifApiSecretEnc ? 'Zaif' : null,
+    ].filter((name): name is string => Boolean(name));
     checks.push({
       id: 'exchange_api_isolation',
-      title: 'Isolasi API Key Poloniex & Gate.io',
+      title: 'Isolasi API Key 6 Bursa Trading',
       category: 'Trading API',
       severity: 'PASS',
       summary: 'Kredensial API disimpan terenkripsi lokal & dibatasi host HTTPS resmi',
-      detail: `Poloniex=${polConfigured ? 'Terenkripsi AES-256-GCM' : 'Belum diatur'}, Gate.io=${gateConfigured ? 'Terenkripsi AES-256-GCM' : 'Belum diatur'}. Allowlist ketat: api.poloniex.com & api.gateio.ws.`,
+      detail: `Terkonfigurasi: ${configuredExchanges.length ? configuredExchanges.join(', ') : 'Belum ada'}. Allowlist ketat: Poloniex, Gate.io, Coincheck, YoBit, Bitbns & Zaif.`,
     });
 
     // 8. Screen Shield

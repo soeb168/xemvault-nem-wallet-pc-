@@ -82,6 +82,7 @@ export const SettingsScreen: React.FC<{
   const [senderContact, setSenderContact] = useState('');
   const [msgBody, setMsgBody] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [contactBrowserUrl, setContactBrowserUrl] = useState<string | null>(null);
 
   const activeLang = WorldCatalog.findLanguage(preferences.languageCode);
   const filteredLanguages = useMemo(() => {
@@ -152,6 +153,7 @@ export const SettingsScreen: React.FC<{
   const handleSubmitContactUs = async (e: React.FormEvent) => {
     e.preventDefault();
     setSendingMsg(true);
+    setContactBrowserUrl(null);
     try {
       updatePrefs({ contactSheetUrl: webhookUrl.trim() });
       const res = await submitContactSheet({
@@ -164,7 +166,9 @@ export const SettingsScreen: React.FC<{
         appVersion: APP_VERSION,
       });
       emitToast(res.message);
-      if (res.kind === 'sent') {
+      if (res.kind === 'browser' && res.url) {
+        setContactBrowserUrl(res.url);
+      } else if (res.kind === 'sent') {
         setSenderName('');
         setSenderContact('');
         setMsgBody('');
@@ -951,6 +955,18 @@ export const SettingsScreen: React.FC<{
           >
             {sendingMsg ? 'Mengirim…' : 'Kirim Pesan'}
           </button>
+
+          {contactBrowserUrl && (
+            <a
+              href={contactBrowserUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="w-full py-2 px-3 rounded-xl bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-vault-elevated"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Buka Formulir Pesan di Tab Baru</span>
+            </a>
+          )}
 
           <details className="pt-2 border-t border-vault-border">
             <summary className="text-[11px] font-medium text-vault-text-tertiary cursor-pointer">

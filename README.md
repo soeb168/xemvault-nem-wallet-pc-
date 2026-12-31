@@ -1,4 +1,4 @@
-# XemVault — NEM (XEM) NIS1 Wallet (HP & PC) · v1.7.0
+# XemVault — NEM (XEM) NIS1 Wallet (HP & PC) · v1.9.0
 
 Satu nama repositori resmi (**`soeb168/xemvault-nem-wallet`**) untuk **2 versi non-custodial**: **Wallet HP (Android)** dan **Wallet PC (Web / Desktop)**.
 
@@ -26,7 +26,7 @@ Lihat panduan lengkap aman di **[`docs/GITHUB_DUAL_VERSION_GUIDE.md`](./docs/GIT
 
 ---
 
-## Fitur Versi PC (Web / Desktop) — v1.7.0
+## Fitur Versi PC (Web / Desktop) — v1.9.0
 
 - **Multi-Wallet Vault**: Buat wallet 12/24-kata BIP-39 tahan kuantum (dengan kuis cadangan), pulihkan dari mnemonic, impor QR NanoWallet / JSON / private key, buat keypair cepat, atau tambahkan alamat Watch-Only.
 - **Peringatan Simpan Offline**: Banner pengingat pencatatan kata pemulihan offline lengkap dengan panduan **Ide Simpan Aman** di Beranda & Manajemen Wallet.
@@ -35,7 +35,7 @@ Lihat panduan lengkap aman di **[`docs/GITHUB_DUAL_VERSION_GUIDE.md`](./docs/GIT
 - **Node & Sinkronisasi Live**: Pemindaian otomatis node NIS1 prioritas HTTPS/TLS, manajemen node kustom, dan penemuan node live dari ScanXemVault.
 - **Transfer & Offline Signing**: Transfer XEM langsung, generator QR pembayaran, pemindaian gambar QR, dan penandatanganan transaksi offline (*air-gapped*).
 - **Ekosistem NEM**: Namespace, Mosaic, Multisig inspector, Apostille (`fe4e545901` + SHA-256), block explorer, dan catatan harvesting.
-- **Spot Trading 6 Bursa (v1.7.0)**: **Poloniex**, **Gate.io**, **Coincheck**, **YoBit**, **Bitbns**, dan **Zaif** — proxy HTTPS berkeamanan tinggi dengan micro-cache publik & *request coalescing* anti-`HTTP 429`, perhitungan **Spread & Order Book seragam** (sorted, agregasi level harga, presisi adaptif), tampilan **Harga Terakhir** & **Bid/Ask Terbaik**, rotasi IP publik anti-`ECONNRESET`, serta data pasar publik **Bitbns** tanpa ketergantungan API Key.
+- **Terminal Spot Trading 6 Bursa (v1.9.0)**: **Poloniex**, **Gate.io**, **Coincheck**, **YoBit**, **Bitbns**, dan **Zaif** — tata letak 3 kolom ala bursa spot standar (**Grafik Candlestick/Garis/Kedalaman**, **Order Book & Transaksi Pasar** dengan filter beli/jual & rasio kedalaman, serta **Form Order Beli/Jual** berdampingan dengan tombol harga **Terbaik**), pencarian pair kustom, tab bawah (**Order Terbuka**, **Saldo Aset**, **Transaksi Pasar**, **IP Whitelist & API**), micro-cache publik & *request coalescing* anti-`HTTP 429`, serta perhitungan **Spread & Order Book seragam**.
 - **Kasino XEM — Lotere (BETA)**: Permainan lotere acak 5 angka (`crypto.getRandomValues`) dengan hash bukti SHA-256, riwayat undian lokal, tautan GitHub pemilik, serta slot alamat dompet pemberi hadiah (BETA). Mode simulasi aman tanpa memotong saldo XEM.
 - **Hubungi Kami**: Menu pesan langsung ke pemilik dompet yang dapat diakses dari sidebar, Beranda, dan Pengaturan.
 - **Ukuran Layar Dompet & Bahasa**: Pilihan ukuran **seluruh layar dompet** (**Full**, **Sedang**, **Kecil**), tema Gelap/Terang/Sistem, 65+ bahasa (dukungan RTL), dan konversi kurs fiat live.
