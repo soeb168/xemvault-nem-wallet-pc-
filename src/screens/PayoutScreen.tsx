@@ -42,7 +42,7 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     toggleAutoFollowSupernode,
     autoJoinBestSupernode,
     setSyncIntervalSeconds,
-    discoverNodesFromScanXemVault,
+    discoverNodesFromNemscan,
   } = useVault();
 
   const [addOpen, setAddOpen] = useState(false);
@@ -88,10 +88,10 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
     }
   };
 
-  const handleRefreshScanXemVault = async () => {
+  const handleRefreshNemscan = async () => {
     setRefreshingNodes(true);
     try {
-      await discoverNodesFromScanXemVault();
+      await discoverNodesFromNemscan();
     } finally {
       setRefreshingNodes(false);
     }
@@ -230,7 +230,7 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
               </span>
             </div>
             <p className="text-xs text-vault-text-secondary">
-              Otomatis memilih, mengikuti, dan memantau supernode HTTPS/TLS terbaik & tercepat dari ScanXemVault saat node sebelumnya melambat atau offline.
+              Otomatis memilih, mengikuti, dan memantau supernode HTTPS/TLS terbaik & tercepat dari nemscan.io saat node sebelumnya melambat atau offline.
             </p>
           </div>
           <button
@@ -316,11 +316,11 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
           <button
             type="button"
             disabled={refreshingNodes}
-            onClick={() => void handleRefreshScanXemVault()}
+            onClick={() => void handleRefreshNemscan()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs font-medium text-nem-cyan hover:border-nem-cyan/50 cursor-pointer disabled:opacity-50"
           >
             <Server className={`w-3.5 h-3.5 ${refreshingNodes ? 'animate-pulse' : ''}`} />
-            <span>{refreshingNodes ? 'Memuat Node…' : 'Muat Node ScanXemVault'}</span>
+            <span>{refreshingNodes ? 'Memuat Node…' : 'Muat Node nemscan.io'}</span>
           </button>
         </div>
       </VaultCard>
@@ -337,7 +337,7 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             <div className="space-y-1">
               <p className="text-sm font-medium text-vault-text">Belum ada supernode yang dipantau</p>
               <p className="text-xs text-vault-text-secondary max-w-sm mx-auto">
-                Tambahkan node NIS1 dari ScanXemVault atau endpoint payout harvesting untuk memantau status online, tinggi blok, dan akumulasi reward XEM.
+                Tambahkan node NIS1 dari nemscan.io atau endpoint payout harvesting untuk memantau status online, tinggi blok, dan akumulasi reward XEM.
               </p>
             </div>
             <button
@@ -475,14 +475,14 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
       <ModalSheet
         open={addOpen}
         title="Tambah Monitor Supernode"
-        subtitle="Pilih node dari ScanXemVault atau masukkan URL supernode NIS1 Anda"
+        subtitle="Pilih node dari nemscan.io atau masukkan URL supernode NIS1 Anda"
         onClose={() => setAddOpen(false)}
       >
         <form onSubmit={handleAdd} className="space-y-3.5">
           {sortedNodes.length > 0 && (
             <div className="space-y-1">
               <label className="text-xs font-medium text-vault-text-secondary block">
-                Pilih Cepat dari ScanXemVault ({sortedNodes.length} node)
+                Pilih Cepat dari nemscan.io ({sortedNodes.length} node)
               </label>
               <select
                 value={sortedNodes.some((n) => n.url === nodeUrl) ? nodeUrl : ''}

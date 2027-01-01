@@ -349,18 +349,18 @@ export const NEM_DEFAULT_TESTNET_URL = 'https://ntn1.dusanjp.com:7891';
 export const DEFAULT_SERVICE_FEE_ADDRESS = 'NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD';
 export const DEFAULT_CONTACT_SHEET_URL =
   'https://script.google.com/macros/s/AKfycbx8utZHcrumpcbcWhCGluszqYVmyXkENH5dqcggQSuskunt119GmAWRHldKMiu3r8T4/exec';
-export const APP_VERSION = '1.9.0';
+export const APP_VERSION = '2.2.0';
 
 export const NEM_SEED_NODES: SeedNode[] = [
-  { name: 'nem09.symbol-node.com (SSL)', url: NEM_DEFAULT_MAINNET_URL, region: 'ScanXemVault • TLS', network: 'MAINNET', isDefaultSeed: true },
-  { name: 'nem08.symbol-node.com (SSL)', url: 'https://nem08.symbol-node.com:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'nem10.symbol-node.com (SSL)', url: 'https://nem10.symbol-node.com:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'sakia.nis1.harvestasya.com (SSL)', url: 'https://sakia.nis1.harvestasya.com:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'sika.dusanjp.com (SSL)', url: 'https://sika.dusanjp.com:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'siobeef.tsvr.net (SSL)', url: 'https://siobeef.tsvr.net:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'sn7.dusanjp.com (SSL)', url: 'https://sn7.dusanjp.com:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'symbol.from.nagoya (SSL)', url: 'https://symbol.from.nagoya:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
-  { name: 'Symbolism Nagoya (SSL)', url: 'https://symbolism.from.nagoya:7891', region: 'ScanXemVault • TLS', network: 'MAINNET' },
+  { name: 'nem09.symbol-node.com (SSL)', url: NEM_DEFAULT_MAINNET_URL, region: 'nemscan.io • TLS', network: 'MAINNET', isDefaultSeed: true },
+  { name: 'nem08.symbol-node.com (SSL)', url: 'https://nem08.symbol-node.com:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'nem10.symbol-node.com (SSL)', url: 'https://nem10.symbol-node.com:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'sakia.nis1.harvestasya.com (SSL)', url: 'https://sakia.nis1.harvestasya.com:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'sika.dusanjp.com (SSL)', url: 'https://sika.dusanjp.com:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'siobeef.tsvr.net (SSL)', url: 'https://siobeef.tsvr.net:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'sn7.dusanjp.com (SSL)', url: 'https://sn7.dusanjp.com:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'symbol.from.nagoya (SSL)', url: 'https://symbol.from.nagoya:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
+  { name: 'Symbolism Nagoya (SSL)', url: 'https://symbolism.from.nagoya:7891', region: 'nemscan.io • TLS', network: 'MAINNET' },
   { name: 'Arasio (SSL)', url: 'https://arasio.tsvr.net:7891', region: 'Jepang TLS', network: 'MAINNET' },
   { name: 'Awaodori (SSL)', url: 'https://awaodori.kasanetalk.net:7891', region: 'Jepang TLS', network: 'MAINNET' },
   { name: 'Gomasio (SSL)', url: 'https://gomasio.tsvr.net:7891', region: 'Jepang TLS', network: 'MAINNET' },

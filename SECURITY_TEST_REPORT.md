@@ -1,10 +1,10 @@
-# Laporan Uji Keamanan & Ketahanan Malware — XemVault v1.9.0
+# Laporan Uji Keamanan & Ketahanan Malware — XemVault v2.2.0
 
-> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v1.9.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
+> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v2.2.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
 
-- **Tanggal Uji**: 31 Desember 2026
+- **Tanggal Uji**: 1 Januari 2027
 - **Skrip Uji**: `npx tsx scripts/security-check.ts`
-- **Ringkasan Hasil**: **25/25 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 41 File Sumber** · **0 Pola Berbahaya di 40 File UI**
+- **Ringkasan Hasil**: **27/27 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 38 File Sumber** · **0 Pola Berbahaya di 37 File UI**
 
 ---
 
@@ -35,8 +35,10 @@
 | `RATE-01` | Perlindungan Anti-429 | Micro-cache publik, *request coalescing*, pemisahan limit & cooldown otomatis | **PASS** | Cache=`true`, Coalesce=`true`, SplitLimit=`true`, RetryAfter=`true`, ClientDedup=`true`, Backoff=`true` |
 | `DESKTOP-01` | Hardening Server & Desktop | *Fail-closed* token desktop, handler JSON aman, anti-prototype pollution & timing-safe | **PASS** | FailClosed=`true`, JsonErr=`true`, ProtoGuard=`true`, PortBounds=`true`, TimingSafe=`true` |
 | `ENV-01` | Kebersihan Konfigurasi | Tanpa kebocoran variabel internal sebagai prompt rahasia pengguna | **PASS** | Tidak ada `.env.example` yang meminta secret internal |
-| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `1.9.0` |
+| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `2.2.0` |
 | `SSRF-02` | Ketahanan SSRF Lanjutan | Blokir bypass hex, desimal, oktal, IPv6, metadata & kredensial URL | **PASS** | **8/8 vektor bypass SSRF diblokir** |
+| `SRC-01` | Integritas Sumber & UI | Sumber `nemscan.io`, `HOST` adaptif aman, tautan resmi NEM HTTPS & kebersihan menu | **PASS** | `nemscan=true`, `fixedHost=true`, `officialLinks=true`, `legacyRemoved=true` |
+| `DNS-02` | Penguatan Mendalam | Koneksi outbound terkunci IP, `Permissions-Policy` ketat, batas QR & guard tautan | **PASS** | `pinnedHelper=true`, `pinnedCalls=4`, `noLegacyDnsGap=true`, `cameraPolicy=true`, `qrBounds=true`, `contactGuard=true` |
 
 ## 2. Penguatan Keamanan Terbaru (`server.ts` & Client)
 
@@ -56,7 +58,25 @@
 - Paket diperiksa: **246 paket**
 - Hasil: **No vulnerabilities found (0 kerentanan diketahui)**
 
-## 4. Ringkasan Pembaruan Rilis v1.9.0
+## 4. Ringkasan Pembaruan Rilis v2.2.0
+
+- **Penguatan Keamanan Mendalam (`DNS-02`, 27/27 Lulus)**: Binding lokal khusus mode desktop (`127.0.0.1`), helper `pinnedHttpRequest` untuk mengunci alamat IP publik pada proxy node NIS1, penemuan peer P2P, webhook kontak, dan ping payout, kebijakan `Permissions-Policy: camera=(), microphone=(), geolocation=()`, batas ukuran/dimensi gambar QR (`10 MB` / `4096×4096`) disertai pembersihan memori `bitmap.close()`, serta penjagaan awalan HTTPS resmi pada tautan formulir kontak.
+- **Verifikasi Live Server v2.2.0**: Header keamanan aktif (`nosniff`, `no-referrer`, `camera=()`, `CSP`, tanpa `X-Powered-By`), `/api/market/prices` (`200`), `/api/nodes/discover` (`30/30` node TLS dari `https://nemscan.io/`), `/api/nis/proxy` live (`/chain/height` → `200 ok:true`), blokir SSRF loopback/metadata/IPv6/hex/oktal (`502`), path traversal (`400`), domain exchange & webhook asing (`403`), kredensial pada URL kontak (`403`), JSON rusak (`400`), `Sec-Fetch-Site: cross-site` (`403`), dan `Origin` asing (`403`).
+- **Menu Lebih Bersih**: Menu **Scan Barcode / QR ke HP (impor wallet PC ke HP)** telah dihapus sambil tetap menjaga impor JSON / private key hex.
+- **Sinkronisasi Versi**: Versi dinaikkan serentak menjadi **v2.2.0** pada `package.json`, `APP_VERSION`, `SERVER_VERSION`, `README.md`, dan `SECURITY_TEST_REPORT.md`.
+
+### Riwayat Rilis Sebelumnya (v2.1.0)
+
+- **Sumber Node Live `https://nemscan.io/`**: Seluruh penemuan node NIS1, daftar seed, label, dan tautan sumber beralih sepenuhnya dari ScanXemVault ke **`https://nemscan.io/`**.
+- **Atribusi Resmi Pengembang NEM (XEM)**: Kartu **"Dikembangkan dari Sumber Pengembang Resmi NEM (XEM)"** dengan logo **XemVault** & **NEM (XEM)** serta tautan resmi ke **GitHub NemProject**, **nem.io**, dan **Dokumentasi Dev** ditampilkan rapi di bagian paling bawah sidebar navigasi.
+
+### Riwayat Rilis Sebelumnya (v2.0.0)
+
+- **Antarmuka Lebih Bersih & Fokus**: Menghapus menu **Kasino XEM**, **Game**, dan kartu **Menu Ekosistem** di Beranda, serta memusatkan **Traktir Kopi (Opsional)** hanya di dalam menu **Pengaturan**.
+- **Kebersihan Konfigurasi Server**: Menghapus `.env.example` dan mengunci binding `HOST` langsung ke `0.0.0.0` di `server.ts` agar tidak memicu permintaan variabel rahasia `HOST`.
+- **Sinkronisasi Versi**: Versi dinaikkan serentak menjadi **v2.0.0** pada `package.json`, `APP_VERSION`, dan `SERVER_VERSION`.
+
+### Riwayat Rilis Sebelumnya (v1.9.0)
 
 - **Terminal Spot Trading 3 Kolom Standar Bursa**: Menata ulang menu Trading agar setara dengan terminal pasar spot di ke-6 bursa (Poloniex, Gate.io, Coincheck, YoBit, Bitbns, Zaif): bar atas gabungan pair + pencarian pair kustom + statistik 24 jam, area utama **Grafik (Candlestick default / Garis / Kedalaman)**, **Order Book & Transaksi Pasar** (filter Semua/Beli/Jual + rasio kedalaman), serta **Form Order Beli/Jual** (saldo tersedia, tombol harga **Terbaik**, persentase cepat, estimasi total) dalam satu layar.
 - **Panel Tab Bawah Terpadu**: Menggabungkan **Order Terbuka**, **Saldo Aset**, **Transaksi Pasar**, dan **IP Whitelist & API** dalam panel tab bawah yang rapi.

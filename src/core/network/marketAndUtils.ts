@@ -147,30 +147,43 @@ export async function generateQrDataUrl(text: string, width = 280): Promise<stri
   });
 }
 
+const MAX_QR_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_QR_IMAGE_DIMENSION = 4096;
+
 export async function decodeQrFromImageFile(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Gagal membaca gambar QR');
-  ctx.drawImage(bitmap, 0, 0);
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-
-  // First try normal luminance
-  let code = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
-  if (code?.data) return code.data;
-
-  // Fallback high-contrast inversion pass for dark-screen NanoWallet PC photos
-  const inv = new Uint8ClampedArray(imgData.data);
-  for (let i = 0; i < inv.length; i += 4) {
-    inv[i] = 255 - inv[i];
-    inv[i + 1] = 255 - inv[i + 1];
-    inv[i + 2] = 255 - inv[i + 2];
+  if (file.size > MAX_QR_IMAGE_BYTES) {
+    throw new Error('Ukuran gambar QR melebihi batas maksimum 10 MB.');
   }
-  code = jsQR(inv, imgData.width, imgData.height);
-  if (code?.data) return code.data;
-  throw new Error('Tidak dapat mendeteksi kode QR pada gambar. Pastikan gambar jelas & tidak terpotong.');
+  const bitmap = await createImageBitmap(file);
+  try {
+    if (bitmap.width > MAX_QR_IMAGE_DIMENSION || bitmap.height > MAX_QR_IMAGE_DIMENSION) {
+      throw new Error('Dimensi gambar QR terlalu besar (maksimal 4096×4096 piksel).');
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Gagal membaca gambar QR');
+    ctx.drawImage(bitmap, 0, 0);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+    // First try normal luminance
+    let code = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+    if (code?.data) return code.data;
+
+    // Fallback high-contrast inversion pass for dark-screen NanoWallet PC photos
+    const inv = new Uint8ClampedArray(imgData.data);
+    for (let i = 0; i < inv.length; i += 4) {
+      inv[i] = 255 - inv[i];
+      inv[i + 1] = 255 - inv[i + 1];
+      inv[i + 2] = 255 - inv[i + 2];
+    }
+    code = jsQR(inv, imgData.width, imgData.height);
+    if (code?.data) return code.data;
+    throw new Error('Tidak dapat mendeteksi kode QR pada gambar. Pastikan gambar jelas & tidak terpotong.');
+  } finally {
+    bitmap.close();
+  }
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {

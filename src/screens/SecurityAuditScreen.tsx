@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   XCircle,
   FileText,
-  Coffee,
   Download,
   Upload,
   FileSignature,
@@ -21,7 +20,6 @@ import type { NemNetworkId, PostQuantumBackupBundle, WalletAccountEntity } from 
 import { QuantumVaultEngine, type QuantumOwnershipProof } from '../core/security/quantumVaultEngine.ts';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
-import { DonateModal } from '../components/DonateModal.tsx';
 
 export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const {
@@ -44,7 +42,6 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
   const [pqLoading, setPqLoading] = useState(false);
   const [showPrivKey, setShowPrivKey] = useState(false);
   const [watchOnlyTarget, setWatchOnlyTarget] = useState<WalletAccountEntity | null>(null);
-  const [donateOpen, setDonateOpen] = useState(false);
 
   // Restore from portable PQ backup V2
   const [restoreOpen, setRestoreOpen] = useState(false);
@@ -331,14 +328,6 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setDonateOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-nem-gold-dark border border-nem-gold/40 text-nem-gold text-xs font-semibold hover:opacity-90 cursor-pointer shrink-0"
-          >
-            <Coffee className="w-3.5 h-3.5" />
-            <span>Traktir Kopi</span>
-          </button>
         </div>
       </VaultCard>
 
@@ -830,8 +819,6 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
           )}
         </div>
       </ModalSheet>
-
-      <DonateModal open={donateOpen} onClose={() => setDonateOpen(false)} onCopied={emitToast} />
     </div>
   );
 };

@@ -8,11 +8,8 @@ import {
   ShieldCheck,
   Settings,
   Lock,
-  Coffee,
-  Gamepad2,
   AlertTriangle,
   Mail,
-  Dices,
   Activity,
 } from 'lucide-react';
 import { useVault } from './core/store/vaultStore.tsx';
@@ -27,14 +24,12 @@ import { WalletsScreen } from './screens/WalletsScreen.tsx';
 import { SecurityAuditScreen } from './screens/SecurityAuditScreen.tsx';
 import { PayoutScreen } from './screens/PayoutScreen.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
-import { GameScreen } from './screens/GameScreen.tsx';
-import { CasinoLotteryScreen } from './screens/CasinoLotteryScreen.tsx';
 import { WalletLockGate } from './components/WalletLockGate.tsx';
-import { DonateModal } from './components/DonateModal.tsx';
 import { ToastBar } from './components/Common.tsx';
+import { NemOfficialAttribution } from './components/NemOfficialAttribution.tsx';
 
 type MainTab = 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem';
-type SubScreen = null | 'wallets' | 'settings' | 'contact' | 'audit' | 'payout' | 'game' | 'casino';
+type SubScreen = null | 'wallets' | 'settings' | 'contact' | 'audit' | 'payout';
 
 export const App: React.FC = () => {
   const {
@@ -52,7 +47,6 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<MainTab>('wallet');
   const [transferSub, setTransferSub] = useState<number>(0);
   const [subScreen, setSubScreen] = useState<SubScreen>(null);
-  const [donateOpen, setDonateOpen] = useState(false);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const lockInitRef = useRef(false);
   const [isBlurred, setIsBlurred] = useState(false);
@@ -205,18 +199,6 @@ export const App: React.FC = () => {
         </div>
       );
     }
-    if (subScreen === 'game') {
-      return <GameScreen onBack={() => setSubScreen(null)} onOpenDonate={() => setDonateOpen(true)} />;
-    }
-    if (subScreen === 'casino') {
-      return (
-        <CasinoLotteryScreen
-          onBack={() => setSubScreen(null)}
-          onOpenDonate={() => setDonateOpen(true)}
-          onNotify={emitToast}
-        />
-      );
-    }
     if (subScreen === 'settings' || subScreen === 'contact') {
       return (
         <div className="w-full px-2.5 sm:px-4 py-3">
@@ -243,7 +225,6 @@ export const App: React.FC = () => {
           <WalletScreen
             onNavigateTab={navigateTab}
             onOpenSubScreen={(sub) => setSubScreen(sub)}
-            onOpenDonate={() => setDonateOpen(true)}
             onLockNow={() => {
               if (preferences.walletLockEnabled) setIsLocked(true);
             }}
@@ -315,30 +296,6 @@ export const App: React.FC = () => {
               <Activity className="w-4 h-4 shrink-0" />
               <span className="truncate">Supernode & Payout</span>
             </button>
-            {(
-              [
-                { id: 'casino', label: 'Kasino XEM', badge: 'BETA', icon: Dices },
-                { id: 'game', label: 'Game', badge: 'Segera', icon: Gamepad2 },
-              ] as Array<{ id: SubScreen; label: string; badge: string; icon: React.ComponentType<{ className?: string }> }>
-            ).map((soon) => {
-              const Icon = soon.icon;
-              return (
-                <button
-                  key={soon.id}
-                  type="button"
-                  onClick={() => setSubScreen(soon.id)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                    subScreen === soon.id
-                      ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
-                      : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{soon.label}</span>
-                  <span className="ml-auto text-[9px] font-bold uppercase text-nem-gold shrink-0">{soon.badge}</span>
-                </button>
-              );
-            })}
             <button
               type="button"
               onClick={() => setSubScreen('contact')}
@@ -375,14 +332,6 @@ export const App: React.FC = () => {
               <Settings className="w-4 h-4 shrink-0" />
               <span className="truncate">Pengaturan</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setDonateOpen(true)}
-              className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-nem-gold hover:bg-vault-elevated cursor-pointer"
-            >
-              <Coffee className="w-4 h-4 shrink-0" />
-              <span className="truncate">Traktir Kopi</span>
-            </button>
             {preferences.walletLockEnabled && (
               <button
                 type="button"
@@ -393,6 +342,10 @@ export const App: React.FC = () => {
                 <span className="truncate">Kunci Vault</span>
               </button>
             )}
+          </div>
+
+          <div className="pt-3">
+            <NemOfficialAttribution sidebar />
           </div>
         </nav>
 
@@ -465,7 +418,6 @@ export const App: React.FC = () => {
         })}
       </nav>
 
-      <DonateModal open={donateOpen} onClose={() => setDonateOpen(false)} onCopied={emitToast} />
       <ToastBar message={toastMessage} onClose={dismissToast} />
     </div>
   );

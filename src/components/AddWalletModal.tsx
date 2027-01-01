@@ -7,7 +7,6 @@ import {
   Eye,
   ArrowLeft,
   RefreshCw,
-  Camera,
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
@@ -17,7 +16,6 @@ import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { MnemonicWalletEngine, type MnemonicWalletResult } from '../core/security/mnemonicWalletEngine.ts';
 import { NemQrParser, type ParsedNemQr } from '../core/security/nemQrParser.ts';
 import { CopyInlineButton, ModalSheet } from './Common.tsx';
-import { QrCameraScanner } from './QrCameraScanner.tsx';
 
 type Step = 'choose' | 'create_pq' | 'restore_mnemonic' | 'import_qr' | 'decrypt_qr' | 'create_quick' | 'watch_only';
 
@@ -62,7 +60,6 @@ export const AddWalletModal: React.FC<{
 
   // QR import state
   const [qrText, setQrText] = useState('');
-  const [cameraOpen, setCameraOpen] = useState(false);
   const [pendingEncQr, setPendingEncQr] = useState<Extract<ParsedNemQr, { kind: 'encrypted_pc' }> | null>(null);
   const [qrPassword, setQrPassword] = useState('');
 
@@ -77,7 +74,6 @@ export const AddWalletModal: React.FC<{
     setRestorePhrase('');
     setRestorePass('');
     setQrText('');
-    setCameraOpen(false);
     setQrPassword('');
     setPendingEncQr(null);
     setWatchAddr('');
@@ -90,9 +86,6 @@ export const AddWalletModal: React.FC<{
       setStep(initialStep);
       setNetwork(defaultNetwork);
       setError('');
-      setCameraOpen(false);
-    } else {
-      setCameraOpen(false);
     }
   }, [open, initialStep, defaultNetwork]);
 
@@ -307,7 +300,6 @@ export const AddWalletModal: React.FC<{
           <button
             type="button"
             onClick={() => {
-              setCameraOpen(false);
               setStep('choose');
               setError('');
             }}
@@ -385,9 +377,9 @@ export const AddWalletModal: React.FC<{
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-nem-teal mb-0.5">JSON / Private Key</div>
-                <div className="text-sm font-bold text-vault-text">Impor JSON QR / Private Key</div>
+                <div className="text-sm font-bold text-vault-text">Impor JSON / Private Key</div>
                 <p className="text-xs text-vault-text-secondary mt-0.5">
-                  Tempel JSON QR type 3 atau 64-char private key hex (barcode QR utama di PC digunakan untuk scan impor wallet ke HP)
+                  Tempel JSON wallet terenkripsi atau 64-char private key hex
                 </p>
               </div>
             </button>
@@ -609,46 +601,19 @@ export const AddWalletModal: React.FC<{
         {step === 'import_qr' && (
           <div className="space-y-4">
             <div className="space-y-1">
-              <div className="text-sm font-bold text-vault-text">Scan Barcode / Impor JSON Wallet</div>
+              <div className="text-sm font-bold text-vault-text">Impor JSON / Private Key Wallet</div>
               <p className="text-xs text-vault-text-secondary">
-                Catatan: Fitur barcode <strong>QR ke HP</strong> di XemVault PC dibuat khusus untuk{' '}
-                <strong>di-scan oleh aplikasi HP guna mengimpor wallet ke HP</strong>.
+                Tempel teks JSON wallet terenkripsi, private key 64 karakter hex, atau alamat watch-only NEM.
               </p>
             </div>
 
-            {cameraOpen ? (
-              <QrCameraScanner
-                onScan={(decoded) => {
-                  setCameraOpen(false);
-                  setQrText(decoded);
-                  void handleParseQrContent(decoded);
-                }}
-                onCancel={() => setCameraOpen(false)}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setError('');
-                  setCameraOpen(true);
-                }}
-                className="w-full py-5 px-4 rounded-2xl border-2 border-nem-teal/50 hover:border-nem-teal bg-nem-teal-dark/50 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Camera className="w-6 h-6 text-nem-teal" />
-                <span className="text-xs font-bold text-vault-text">Scan Barcode (Kamera)</span>
-                <span className="text-[11px] text-vault-text-secondary text-center">
-                  Arahkan kamera ke barcode wallet
-                </span>
-              </button>
-            )}
-
             <div className="space-y-1.5">
-              <label className="text-xs text-vault-text-secondary">Atau tempel JSON QR / Private Key Hex / Alamat</label>
+              <label className="text-xs text-vault-text-secondary">JSON Wallet / Private Key Hex / Alamat</label>
               <textarea
                 rows={4}
                 value={qrText}
                 onChange={(e) => setQrText(e.target.value)}
-                placeholder='{"v":2,"type":3,"data":{"name":"Wallet PC","priv_key":"..."}} atau 64-char hex'
+                placeholder='{"v":2,"type":3,"data":{"name":"Wallet NEM","priv_key":"..."}} atau 64-char hex'
                 className="w-full px-3.5 py-2.5 rounded-xl bg-vault-card border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
               />
             </div>
@@ -667,7 +632,7 @@ export const AddWalletModal: React.FC<{
         {step === 'decrypt_qr' && pendingEncQr && (
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-nem-teal-dark/50 border border-nem-teal/30">
-              <div className="text-xs text-nem-teal font-semibold">QR Wallet PC Terenkripsi Terdeteksi</div>
+              <div className="text-xs text-nem-teal font-semibold">JSON Wallet Terenkripsi Terdeteksi</div>
               <div className="text-sm font-bold text-vault-text mt-0.5">{pendingEncQr.walletName}</div>
             </div>
             <div className="space-y-1.5">
@@ -679,7 +644,7 @@ export const AddWalletModal: React.FC<{
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs text-vault-text-secondary">Password / PIN 6 Digit Wallet PC / HP</label>
+              <label className="text-xs text-vault-text-secondary">Password Dekripsi Wallet</label>
               <input
                 type="password"
                 value={qrPassword}

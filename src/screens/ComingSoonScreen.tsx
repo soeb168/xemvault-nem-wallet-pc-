@@ -1,16 +1,14 @@
 import React from 'react';
 import {
   ArrowLeft,
-  Dices,
   Coins,
   ArrowRight,
-  Coffee,
   Sparkles,
   ShieldCheck,
 } from 'lucide-react';
 import { SectionHeader, VaultCard } from '../components/Common.tsx';
 
-export type ComingSoonFeatureId = 'casino' | 'xym-wallet' | 'swap-xym-xem';
+export type ComingSoonFeatureId = 'xym-wallet' | 'swap-xym-xem';
 
 interface FeatureConfig {
   id: ComingSoonFeatureId;
@@ -26,23 +24,6 @@ interface FeatureConfig {
 }
 
 export const COMING_SOON_FEATURES: Record<ComingSoonFeatureId, FeatureConfig> = {
-  casino: {
-    id: 'casino',
-    title: 'Kasino XEM',
-    subtitle: 'Hiburan komunitas ekosistem NEM',
-    heading: 'Kasino XEM — Akan datang',
-    description:
-      'Area hiburan interaktif bertema NEM sedang dirancang untuk pembaruan mendatang. Saat ini belum ada aktivitas taruhan atau transaksi aktif di menu ini.',
-    highlights: [
-      'Status saat ini: pratinjau saja (tidak ada deposit / taruhan)',
-      'Rencana mekanisme acak yang dapat diverifikasi (provably fair)',
-      'Dilengkapi pengingat bermain bijak & batas waktu',
-    ],
-    securityNote: 'Saldo XEM utama Anda tetap terpisah dan aman. Menu ini tidak memiliki akses ke kunci privat dompet.',
-    icon: Dices,
-    iconColor: 'text-nem-cyan',
-    iconBg: 'bg-nem-cyan-dark border-nem-cyan/40',
-  },
   'xym-wallet': {
     id: 'xym-wallet',
     title: 'Wallet XYM',
@@ -82,8 +63,7 @@ export const COMING_SOON_FEATURES: Record<ComingSoonFeatureId, FeatureConfig> = 
 export const ComingSoonScreen: React.FC<{
   feature: ComingSoonFeatureId;
   onBack: () => void;
-  onOpenDonate?: () => void;
-}> = ({ feature, onBack, onOpenDonate }) => {
+}> = ({ feature, onBack }) => {
   const cfg = COMING_SOON_FEATURES[feature];
   const Icon = cfg.icon;
 
@@ -140,28 +120,6 @@ export const ComingSoonScreen: React.FC<{
           <p className="text-[11px] text-vault-text-secondary leading-relaxed">{cfg.securityNote}</p>
         </div>
       </VaultCard>
-
-      {onOpenDonate && (
-        <VaultCard
-          onClick={onOpenDonate}
-          className="flex items-center gap-3 border-nem-gold/30 hover:border-nem-gold/60"
-        >
-          <img
-            src="/assets/warm_coffee.jpg"
-            alt="Traktir Kopi"
-            className="w-12 h-12 rounded-xl object-cover shrink-0 border border-nem-gold/30"
-          />
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-vault-text flex items-center gap-1.5">
-              <Coffee className="w-3.5 h-3.5 text-nem-gold" />
-              <span>Dukung XemVault — Traktir Kopi (Sukarela)</span>
-            </p>
-            <p className="text-[11px] text-vault-text-secondary">
-              Gratis selamanya & tanpa iklan · USDT (BEP-20) & XEM Mainnet
-            </p>
-          </div>
-        </VaultCard>
-      )}
     </div>
   );
 };

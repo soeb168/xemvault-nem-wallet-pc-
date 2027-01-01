@@ -34,17 +34,17 @@ export const NodesScreen: React.FC = () => {
     <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
       <SectionHeader
         title="Node NIS1"
-        subtitle="Sumber node: ScanXemVault (https://soeb168.github.io/ScanXemVault/)"
+        subtitle="Sumber node: nemscan.io (https://nemscan.io/)"
         trailing={
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void v.discoverNodesFromScanXemVault()}
+              onClick={() => void v.discoverNodesFromNemscan()}
               disabled={isScanning}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-nem-cyan-dark text-nem-cyan text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <Radar className="w-4 h-4" />
-              <span>ScanXemVault</span>
+              <span>nemscan.io</span>
             </button>
             <button
               type="button"
@@ -70,12 +70,12 @@ export const NodesScreen: React.FC = () => {
             </div>
             <div className="text-sm font-bold text-vault-text mt-0.5">{v.activeNode?.name || 'Belum ada node aktif'}</div>
             <a
-              href="https://soeb168.github.io/ScanXemVault/"
+              href="https://nemscan.io/"
               target="_blank"
               rel="noreferrer"
               className="inline-block text-[11px] text-nem-cyan hover:underline mt-0.5"
             >
-              Sumber: soeb168.github.io/ScanXemVault ↗
+              Sumber: nemscan.io ↗
             </a>
           </div>
           <div className="flex flex-wrap items-center gap-2">

@@ -9,7 +9,6 @@ import {
   Check,
   X,
   Wallet,
-  QrCode,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
 import type { WalletAccountEntity } from '../core/types.ts';
@@ -18,7 +17,6 @@ import { priceInCurrency } from '../core/network/marketAndUtils.ts';
 import { WorldCatalog } from '../core/i18n/worldCatalog.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { AddWalletModal } from '../components/AddWalletModal.tsx';
-import { ExportWalletQrModal } from '../components/ExportWalletQrModal.tsx';
 import { OfflineBackupBanner } from '../components/OfflineBackupBanner.tsx';
 
 export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
@@ -39,7 +37,6 @@ export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const [editingAddr, setEditingAddr] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
   const [confirmDeleteAddr, setConfirmDeleteAddr] = useState<string | null>(null);
-  const [exportQrWallet, setExportQrWallet] = useState<WalletAccountEntity | null>(null);
 
   const totalMicro = wallets.reduce((sum, w) => sum + w.balanceMicro, 0);
   const fiatPrice = priceInCurrency(market, preferences.fiatCurrencyCode);
@@ -76,25 +73,6 @@ export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             subtitle={`${wallets.length} wallet tersimpan di perangkat ini`}
             trailing={
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target =
-                      (activeWallet?.hasEncryptedKey && activeWallet?.encryptedPrivateKey ? activeWallet : null) ||
-                      wallets.find((w) => w.hasEncryptedKey && w.encryptedPrivateKey) ||
-                      null;
-                    if (target) {
-                      setExportQrWallet(target);
-                    } else {
-                      emitToast('Belum ada wallet terenkripsi untuk dibuatkan barcode QR impor ke HP.');
-                    }
-                  }}
-                  title="Tampilkan barcode QR untuk scan & impor wallet ke HP"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-vault-card border border-nem-teal/40 text-nem-teal font-semibold text-xs hover:bg-nem-teal-dark cursor-pointer"
-                >
-                  <QrCode className="w-4 h-4" />
-                  <span>QR ke HP</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -245,16 +223,6 @@ export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
                         </button>
                       )}
                       <CopyInlineButton value={w.address} label="Salin Alamat" onCopied={emitToast} />
-                      {w.hasEncryptedKey && w.encryptedPrivateKey && (
-                        <button
-                          type="button"
-                          onClick={() => setExportQrWallet(w)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vault-card border border-nem-teal/40 text-nem-teal text-xs font-semibold hover:bg-nem-teal-dark cursor-pointer"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                          <span>QR ke HP</span>
-                        </button>
-                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -288,12 +256,6 @@ export const WalletsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         initialStep={addInitialStep}
         onClose={() => setAddOpen(false)}
         onSubmit={addWalletWithSecurity}
-        onNotify={emitToast}
-      />
-
-      <ExportWalletQrModal
-        wallet={exportQrWallet}
-        onClose={() => setExportQrWallet(null)}
         onNotify={emitToast}
       />
 

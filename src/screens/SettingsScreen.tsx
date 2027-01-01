@@ -32,6 +32,7 @@ import { KeystoreVault } from '../core/security/keystoreVault.ts';
 import { APPS_SCRIPT_SNIPPET, submitContactSheet } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { PatternGrid } from '../components/WalletLockGate.tsx';
+import { NemOfficialAttribution } from '../components/NemOfficialAttribution.tsx';
 
 export const SettingsScreen: React.FC<{
   onBack: () => void;
@@ -634,7 +635,7 @@ export const SettingsScreen: React.FC<{
               <Info className="w-5 h-5 text-vault-text-secondary" />
               <div>
                 <p className="text-sm font-semibold text-vault-text">Tentang NEM & XemVault</p>
-                <p className="text-xs text-vault-text-secondary">Non-custodial • Open-source architecture</p>
+                <p className="text-xs text-vault-text-secondary">Sumber dev resmi NEM (XEM) GitHub & nem.io</p>
               </div>
             </div>
             <ChevronRight className="w-4 h-4 text-vault-text-tertiary" />
@@ -897,6 +898,7 @@ export const SettingsScreen: React.FC<{
             Kunci privat dienkripsi dengan AES-256-GCM melalui Web Crypto API dan tidak pernah dikirim ke server mana pun.
             Server proxy internal hanya meneruskan permintaan baca/siar ke node NIS1 dan bursa yang diizinkan.
           </p>
+          <NemOfficialAttribution compact />
           {updateInfo?.releasePageUrl && updateInfo.releasePageUrl.startsWith('https://github.com/') && (
             <a
               href={updateInfo.releasePageUrl}
@@ -956,7 +958,7 @@ export const SettingsScreen: React.FC<{
             {sendingMsg ? 'Mengirim…' : 'Kirim Pesan'}
           </button>
 
-          {contactBrowserUrl && (
+          {contactBrowserUrl && contactBrowserUrl.startsWith('https://docs.google.com/') && (
             <a
               href={contactBrowserUrl}
               target="_blank"

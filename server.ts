@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import dnsSync from 'node:dns';
 import dns from 'node:dns/promises';
@@ -15,9 +16,10 @@ const __dirname = path.dirname(__filename);
 
 const RAW_PORT = Number(process.env.PORT || 3000);
 const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? RAW_PORT : 3000;
-const HOST = process.env.HOST || '0.0.0.0';
+const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
+const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '1.9.0';
+const SERVER_VERSION = '2.2.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
@@ -270,6 +272,122 @@ function exchangeHttpsRequest(params: {
   });
 }
 
+interface PinnedHttpResult {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  text: string;
+}
+
+function pinnedHttpRequest(params: {
+  url: URL;
+  targetIp: { address: string; family: 4 | 6 };
+  method: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs: number;
+  maxBytes: number;
+  discardBody?: boolean;
+}): Promise<PinnedHttpResult> {
+  const { url, targetIp, method, headers = {}, body, timeoutMs, maxBytes, discardBody = false } = params;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return Promise.reject(new Error('Protokol tujuan tidak didukung'));
+  }
+  const isHttps = url.protocol === 'https:';
+  const defaultPort = isHttps ? 443 : 80;
+  const port = url.port ? Number(url.port) : defaultPort;
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const formattedHost = net.isIPv6(hostname) ? `[${hostname}]` : hostname;
+  const hostHeader = url.port && Number(url.port) !== defaultPort ? `${formattedHost}:${port}` : formattedHost;
+  const reqHeaders: Record<string, string> = { ...headers, Host: hostHeader };
+  const bodyBuf = method === 'POST' && body !== undefined ? Buffer.from(body, 'utf8') : null;
+  if (bodyBuf) {
+    reqHeaders['Content-Length'] = String(bodyBuf.byteLength);
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const transport = isHttps ? https : http;
+    const requestOptions: https.RequestOptions = {
+      protocol: url.protocol,
+      hostname,
+      port,
+      path: `${url.pathname}${url.search}`,
+      method,
+      headers: reqHeaders,
+      ...(isHttps ? { rejectUnauthorized: true, ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}) } : {}),
+      agent: false,
+      timeout: timeoutMs,
+      lookup: (_host, opts, cb) => {
+        // Pin directly to the already SSRF-verified public IP (blocks DNS rebinding TOCTOU)
+        if (isBlockedHost(targetIp.address)) {
+          cb(new Error('Alamat jaringan internal atau loopback tidak diizinkan'), '', 4);
+          return;
+        }
+        if (opts && typeof opts === 'object' && opts.all) {
+          cb(null, [{ address: targetIp.address, family: targetIp.family }] as unknown as string, targetIp.family);
+          return;
+        }
+        cb(null, targetIp.address, targetIp.family);
+      },
+    };
+
+    const req = transport.request(requestOptions, (res) => {
+      if (discardBody) {
+        res.resume();
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          resolve({ status: res.statusCode || 502, headers: res.headers, text: '' });
+        });
+        res.on('error', (resErr) => finishErr(resErr));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          res.destroy();
+          req.destroy();
+          finishErr(new Error('Respons server melebihi batas ukuran aman'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        resolve({
+          status: res.statusCode || 502,
+          headers: res.headers,
+          text: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+      res.on('aborted', () => finishErr(new Error('Koneksi ke server terputus sebelum selesai')));
+      res.on('error', (resErr) => finishErr(resErr));
+    });
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Timeout koneksi ke server tujuan'));
+    });
+    req.on('error', (reqErr) => {
+      finishErr(reqErr);
+    });
+
+    if (bodyBuf) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
+}
+
 async function readTextLimited(resp: Response, maxBytes = 2_000_000): Promise<string> {
   if (!resp.body) return '';
   const reader = resp.body.getReader();
@@ -344,7 +462,6 @@ function getRetryAfterSeconds(bucket: Map<string, { count: number; resetMs: numb
   return Math.max(1, Math.min(60, Math.ceil((entry.resetMs - Date.now()) / 1000)));
 }
 
-const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
 const LOCAL_ACCESS_TOKEN = (process.env.XEMVAULT_LOCAL_TOKEN || '').trim();
 const EXPECTED_LOOPBACK_HOST = `127.0.0.1:${PORT}`;
 
@@ -381,7 +498,7 @@ async function startServer() {
     // 1) Baseline security headers
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     const csp = DESKTOP_MODE
       ? "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
       : "object-src 'none'; base-uri 'self'; form-action 'self'";
@@ -630,25 +747,23 @@ async function startServer() {
         res.status(403).json({ error: 'Host tidak diizinkan' });
         return;
       }
-      await assertPublicDnsHost(parsedTarget.hostname);
-
+      const targetIps = await resolvePublicIps(parsedTarget.hostname);
       const startMs = Date.now();
       const timeoutMs = apiPath.startsWith('/heartbeat') || apiPath.startsWith('/chain/height') ? 4000 : 7500;
-      const upstream = await fetchWithTimeout(
-        targetUrl,
-        {
-          method: upperMethod,
-          headers: {
-            Accept: 'application/json',
-            ...(upperMethod === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-          },
-          body: upperMethod === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
-          redirect: 'manual',
+      const upstream = await pinnedHttpRequest({
+        url: parsedTarget,
+        targetIp: targetIps[0],
+        method: upperMethod,
+        headers: {
+          Accept: 'application/json',
+          ...(upperMethod === 'POST' ? { 'Content-Type': 'application/json' } : {}),
         },
+        body: upperMethod === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
         timeoutMs,
-      );
+        maxBytes: 2_000_000,
+      });
       const latencyMs = Math.max(1, Date.now() - startMs);
-      const text = await readTextLimited(upstream, 2_000_000);
+      const text = upstream.text;
       let parsed: unknown = null;
       try {
         parsed = text ? JSON.parse(text) : null;
@@ -656,7 +771,7 @@ async function startServer() {
         parsed = { raw: text.slice(0, 400) };
       }
       res.json({
-        ok: upstream.ok,
+        ok: upstream.status >= 200 && upstream.status < 300,
         status: upstream.status,
         latencyMs,
         data: parsed,
@@ -671,18 +786,20 @@ async function startServer() {
     }
   });
 
-  // 3) Auto-Discover Live NEM Nodes from https://soeb168.github.io/ScanXemVault/
-  const SCANXEMVAULT_URL = 'https://soeb168.github.io/ScanXemVault/';
-  const SCANXEMVAULT_FALLBACK_NODES: Array<{ url: string; name: string }> = [
+  // 3) Auto-Discover Live NEM Nodes from https://nemscan.io/
+  const NEMSCAN_URL = 'https://nemscan.io/';
+  const NEMSCAN_NODES_API = 'https://nemscan.io/api/nodes';
+  const NEMSCAN_NODES_PAGE = 'https://nemscan.io/nodes';
+  const NEMSCAN_FALLBACK_NODES: Array<{ url: string; name: string }> = [
     { url: 'https://nem09.symbol-node.com:7891', name: 'nem09.symbol-node.com (SSL)' },
     { url: 'https://nem08.symbol-node.com:7891', name: 'nem08.symbol-node.com (SSL)' },
     { url: 'https://nem10.symbol-node.com:7891', name: 'nem10.symbol-node.com (SSL)' },
-    { url: 'https://sakia.nis1.harvestasya.com:7891', name: 'sakia.nis1.harvestasya.com (SSL)' },
-    { url: 'https://sika.dusanjp.com:7891', name: 'sika.dusanjp.com (SSL)' },
-    { url: 'https://siobeef.tsvr.net:7891', name: 'siobeef.tsvr.net (SSL)' },
-    { url: 'https://sn7.dusanjp.com:7891', name: 'sn7.dusanjp.com (SSL)' },
-    { url: 'https://symbol.from.nagoya:7891', name: 'symbol.from.nagoya (SSL)' },
-    { url: 'https://symbolism.from.nagoya:7891', name: 'symbolism.from.nagoya (SSL)' },
+    { url: 'https://1n.dusanjp.com:7891', name: '1n.dusanjp.com (SSL)' },
+    { url: 'https://2n.dusanjp.com:7891', name: '2n.dusanjp.com (SSL)' },
+    { url: 'https://luna2.dusanjp.com:7891', name: 'luna2.dusanjp.com (SSL)' },
+    { url: 'https://arasio.tsvr.net:7891', name: 'arasio.tsvr.net (SSL)' },
+    { url: 'https://gomasio.tsvr.net:7891', name: 'gomasio.tsvr.net (SSL)' },
+    { url: 'https://awaodori.kasanetalk.net:7891', name: 'awaodori.kasanetalk.net (SSL)' },
   ];
 
   app.get('/api/nodes/discover', async (req, res) => {
@@ -705,7 +822,7 @@ async function startServer() {
           region,
           network,
           isTls,
-          source: 'scanxemvault',
+          source: 'nemscan',
         });
       } catch {
         // Skip invalid or blocked node URL
@@ -715,71 +832,69 @@ async function startServer() {
     if (network === 'MAINNET') {
       const scanSeeds: string[] = [];
 
-      // Step 1: Parse live HTTPS NIS1 node URLs published on https://soeb168.github.io/ScanXemVault/
-      try {
-        const pageResp = await fetchWithTimeout(
-          SCANXEMVAULT_URL,
-          { headers: { Accept: 'text/html', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
-          5500,
-        );
-        if (pageResp.ok) {
-          const html = await readTextLimited(pageResp, 200_000);
-          const directMatches = html.match(/https:\/\/[a-zA-Z0-9.-]+:7891/g) || [];
-          for (const m of directMatches) {
-            if (!scanSeeds.includes(m)) scanSeeds.push(m);
-          }
-
-          // Inspect same-origin module script referenced by ScanXemVault index.html
-          const scriptMatch = html.match(/<script[^>]+src=["'](\.?\/?assets\/[a-zA-Z0-9._-]+\.js)["']/i);
-          if (scriptMatch?.[1]) {
-            const scriptUrl = new URL(scriptMatch[1], SCANXEMVAULT_URL);
-            if (scriptUrl.origin === 'https://soeb168.github.io' && scriptUrl.pathname.startsWith('/ScanXemVault/')) {
-              const jsResp = await fetchWithTimeout(
-                scriptUrl.toString(),
-                { headers: { Accept: 'application/javascript,text/javascript,*/*', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
-                6000,
-              );
-              if (jsResp.ok) {
-                const jsText = await readTextLimited(jsResp, 1_500_000);
-                const jsMatches = jsText.match(/https?:\/\/[a-zA-Z0-9.-]+:789[01]/g) || [];
-                for (const m of jsMatches) {
-                  if (!scanSeeds.includes(m)) scanSeeds.push(m);
-                }
-              }
+      // Step 1: Parse live HTTPS/HTTP NIS1 node URLs published on https://nemscan.io/
+      for (const targetUrl of [NEMSCAN_NODES_API, NEMSCAN_NODES_PAGE]) {
+        if (scanSeeds.length > 0) break;
+        try {
+          const pageResp = await fetchWithTimeout(
+            targetUrl,
+            { headers: { Accept: 'text/html,text/plain,*/*', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
+            6500,
+          );
+          if (!pageResp.ok) continue;
+          const html = await readTextLimited(pageResp, 1_500_000);
+          const attrMatches = html.match(/data-node-endpoint=["'](https?:\/\/[a-zA-Z0-9.-]+:789[01])["']/gi) || [];
+          for (const attr of attrMatches) {
+            const urlMatch = /(https?:\/\/[a-zA-Z0-9.-]+:789[01])/i.exec(attr);
+            if (urlMatch?.[1] && !scanSeeds.includes(urlMatch[1])) {
+              scanSeeds.push(urlMatch[1]);
             }
           }
+          if (scanSeeds.length === 0) {
+            const directMatches = html.match(/https?:\/\/[a-zA-Z0-9.-]+:789[01]/g) || [];
+            for (const m of directMatches) {
+              if (!scanSeeds.includes(m)) scanSeeds.push(m);
+            }
+          }
+        } catch {
+          // Fallback to next nemscan.io endpoint or verified seeds below
         }
-      } catch {
-        // Fallback to verified ScanXemVault seeds below
       }
 
-      for (const sUrl of scanSeeds) {
+      // Prioritize HTTPS (:7891) TLS nodes first before adding HTTP (:7890)
+      const sortedSeeds = [...scanSeeds].sort((a, b) => Number(b.startsWith('https://')) - Number(a.startsWith('https://')));
+      for (const sUrl of sortedSeeds) {
+        if (discovered.size >= 30) break;
         try {
           const host = new URL(sUrl).hostname;
           const isTls = sUrl.startsWith('https://');
-          addNode(sUrl, isTls ? `${host} (SSL)` : host, isTls ? 'ScanXemVault • TLS' : 'ScanXemVault • Live');
+          addNode(sUrl, isTls ? `${host} (SSL)` : host, isTls ? 'nemscan.io • TLS' : 'nemscan.io • Live');
         } catch {
           // ignore
         }
       }
 
-      for (const fb of SCANXEMVAULT_FALLBACK_NODES) {
-        addNode(fb.url, fb.name, 'ScanXemVault • TLS');
+      for (const fb of NEMSCAN_FALLBACK_NODES) {
+        addNode(fb.url, fb.name, 'nemscan.io • TLS');
       }
 
-      // Step 2: Query reachable P2P peers from ScanXemVault's primary HTTPS seed
+      // Step 2: Query reachable P2P peers from nemscan.io's primary HTTPS seed
       const peerSeedUrls = Array.from(discovered.keys()).filter((u) => u.startsWith('https://')).slice(0, 2);
       for (const seed of peerSeedUrls) {
+        if (discovered.size >= 30) break;
         try {
-          const parsedSeed = new URL(seed);
-          await assertPublicDnsHost(parsedSeed.hostname);
-          const peerResp = await fetchWithTimeout(
-            `${seed}/node/peer-list/reachable`,
-            { headers: { Accept: 'application/json', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` }, redirect: 'manual' },
-            4500,
-          );
-          if (!peerResp.ok) continue;
-          const peerJson = (await readTextLimited(peerResp, 600_000)) || '{}';
+          const peerUrl = new URL(`${seed}/node/peer-list/reachable`);
+          const peerIps = await resolvePublicIps(peerUrl.hostname);
+          const peerResp = await pinnedHttpRequest({
+            url: peerUrl,
+            targetIp: peerIps[0],
+            method: 'GET',
+            headers: { Accept: 'application/json', 'User-Agent': `XemVault-Web/${SERVER_VERSION}` },
+            timeoutMs: 4500,
+            maxBytes: 600_000,
+          });
+          if (peerResp.status < 200 || peerResp.status >= 300) continue;
+          const peerJson = peerResp.text || '{}';
           const parsedPeers = JSON.parse(peerJson) as {
             data?: Array<{
               endpoint?: { host?: string; port?: number; protocol?: string };
@@ -796,7 +911,7 @@ async function startServer() {
             addNode(
               `${proto}://${host}:${port}`,
               proto === 'https' ? `${peerName.slice(0, 26)} (SSL)` : peerName.slice(0, 30),
-              proto === 'https' ? 'ScanXemVault • P2P TLS' : 'ScanXemVault • P2P',
+              proto === 'https' ? 'nemscan.io • P2P TLS' : 'nemscan.io • P2P',
             );
           }
           break;
@@ -807,7 +922,7 @@ async function startServer() {
     }
 
     const list = Array.from(discovered.values()).sort((a, b) => Number(b.isTls) - Number(a.isTls));
-    res.json({ source: SCANXEMVAULT_URL, nodes: list });
+    res.json({ source: NEMSCAN_URL, nodes: list });
   });
 
   // 4) Strict Exchange REST Proxy (allowlisted official exchanges only)
@@ -1150,28 +1265,28 @@ async function startServer() {
         res.status(403).json({ error: 'Gunakan URL Web App Google Apps Script resmi (script.google.com).' });
         return;
       }
-      await assertPublicDnsHost(hookHost);
-      // Follow at most 2 redirects while enforcing HTTPS, public DNS, & ALLOWED_CONTACT_HOSTS on every hop
-      let currentUrl = parsed.toString();
-      let upstream: Response | null = null;
+      let currentParsed = parsed;
+      let currentIps = await resolvePublicIps(hookHost);
+      // Follow at most 2 redirects while enforcing HTTPS, IP-pinned DNS, & ALLOWED_CONTACT_HOSTS on every hop
+      let upstream: PinnedHttpResult | null = null;
       for (let hop = 0; hop < 3; hop++) {
-        upstream = await fetchWithTimeout(
-          currentUrl,
-          {
-            method: hop === 0 ? 'POST' : 'GET',
-            headers:
-              hop === 0
-                ? { 'Content-Type': 'application/json', Accept: 'application/json,text/plain,*/*' }
-                : { Accept: 'application/json,text/plain,*/*' },
-            body: hop === 0 ? JSON.stringify(isPlainObject(payload) ? payload : {}) : undefined,
-            redirect: 'manual',
-          },
-          10000,
-        );
+        upstream = await pinnedHttpRequest({
+          url: currentParsed,
+          targetIp: currentIps[0],
+          method: hop === 0 ? 'POST' : 'GET',
+          headers:
+            hop === 0
+              ? { 'Content-Type': 'application/json', Accept: 'application/json,text/plain,*/*' }
+              : { Accept: 'application/json,text/plain,*/*' },
+          body: hop === 0 ? JSON.stringify(isPlainObject(payload) ? payload : {}) : undefined,
+          timeoutMs: 10000,
+          maxBytes: 200_000,
+        });
         if (upstream.status >= 300 && upstream.status < 400) {
-          const loc = upstream.headers.get('location');
+          const rawLoc = upstream.headers.location;
+          const loc = Array.isArray(rawLoc) ? rawLoc[0] : rawLoc;
           if (!loc) break;
-          const nextParsed = new URL(loc, currentUrl);
+          const nextParsed = new URL(loc, currentParsed.toString());
           const nextHost = nextParsed.hostname.toLowerCase().replace(/\.+$/, '');
           if (
             nextParsed.protocol !== 'https:' ||
@@ -1184,9 +1299,8 @@ async function startServer() {
             res.status(403).json({ error: 'Redirect webhook di luar domain resmi ditolak.' });
             return;
           }
-          await assertPublicDnsHost(nextHost);
-          await upstream.body?.cancel().catch(() => undefined);
-          currentUrl = nextParsed.toString();
+          currentIps = await resolvePublicIps(nextHost);
+          currentParsed = nextParsed;
           continue;
         }
         break;
@@ -1195,8 +1309,8 @@ async function startServer() {
         res.status(502).json({ error: 'Tidak ada respons dari webhook.' });
         return;
       }
-      const text = (await readTextLimited(upstream, 200_000)).slice(0, 500);
-      res.status(upstream.status).json({ ok: upstream.ok, status: upstream.status, body: text });
+      const text = upstream.text.slice(0, 500);
+      res.status(upstream.status).json({ ok: upstream.status >= 200 && upstream.status < 300, status: upstream.status, body: text });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal mengirim pesan' });
     }
@@ -1215,18 +1329,18 @@ async function startServer() {
         return;
       }
       const valid = validateNodeUrl(url);
-      await assertPublicDnsHost(new URL(valid).hostname);
+      const parsedTarget = new URL(valid);
+      const targetIps = await resolvePublicIps(parsedTarget.hostname);
       const start = Date.now();
-      const resp = await fetchWithTimeout(
-        valid,
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json,text/plain,*/*', Connection: 'close' },
-          redirect: 'manual',
-        },
-        5000,
-      );
-      await resp.body?.cancel().catch(() => undefined);
+      const resp = await pinnedHttpRequest({
+        url: parsedTarget,
+        targetIp: targetIps[0],
+        method: 'GET',
+        headers: { Accept: 'application/json,text/plain,*/*', Connection: 'close' },
+        timeoutMs: 5000,
+        maxBytes: 1024,
+        discardBody: true,
+      });
       res.json({ code: resp.status, latencyMs: Math.max(1, Date.now() - start) });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Endpoint unreachable' });

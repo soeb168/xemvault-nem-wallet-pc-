@@ -208,7 +208,7 @@ interface VaultContextValue {
 
   // Actions
   scanNodesAndSync: (silent?: boolean) => Promise<void>;
-  discoverNodesFromScanXemVault: () => Promise<void>;
+  discoverNodesFromNemscan: () => Promise<void>;
   refreshMarketPrices: (silent?: boolean) => Promise<void>;
   selectNetwork: (network: NemNetworkId) => void;
   toggleAutoNode: (enabled: boolean) => void;
@@ -718,13 +718,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [emitToast, syncWalletFromNode],
   );
 
-  const discoverNodesFromScanXemVault = useCallback(async () => {
+  const discoverNodesFromNemscan = useCallback(async () => {
     const net = stateRef.current.preferences.selectedNetwork;
-    setSyncStatus({ kind: 'scanning', label: 'Mencari node live dari ScanXemVault…' });
+    setSyncStatus({ kind: 'scanning', label: 'Mencari node live dari nemscan.io…' });
     try {
       const found = await NemNisClient.discoverNodes(net);
       if (!found.length) {
-        emitToast('Belum ada node baru ditemukan dari ScanXemVault.');
+        emitToast('Belum ada node baru ditemukan dari nemscan.io.');
         setSyncStatus({ kind: 'idle' });
         return;
       }
@@ -749,10 +749,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }));
         return { ...prev, nodes: [...prev.nodes, ...additions] };
       });
-      emitToast(`${found.length} node diperiksa dari ScanXemVault`);
+      emitToast(`${found.length} node diperiksa dari nemscan.io`);
       await scanNodesAndSync(true);
     } catch (err) {
-      emitToast(err instanceof Error ? err.message : 'Gagal mencari node dari ScanXemVault');
+      emitToast(err instanceof Error ? err.message : 'Gagal mencari node dari nemscan.io');
       setSyncStatus({ kind: 'idle' });
     }
   }, [emitToast, scanNodesAndSync]);
@@ -1618,7 +1618,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     dismissToast,
     wipeAllLocalData,
     scanNodesAndSync,
-    discoverNodesFromScanXemVault,
+    discoverNodesFromNemscan,
     refreshMarketPrices,
     selectNetwork,
     toggleAutoNode,

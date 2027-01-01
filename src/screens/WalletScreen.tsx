@@ -16,13 +16,8 @@ import {
   TrendingDown,
   Globe,
   Search,
-  Coffee,
   CheckCircle2,
   AlertTriangle,
-  Gamepad2,
-  Dices,
-  Mail,
-  QrCode,
   UserPlus,
 } from 'lucide-react';
 import type { TransactionEntity } from '../core/types.ts';
@@ -33,22 +28,19 @@ import { getLocalizedStrings } from '../core/i18n/localizedStrings.ts';
 import { priceInCurrency } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, VaultCard } from '../components/Common.tsx';
 import { AddWalletModal } from '../components/AddWalletModal.tsx';
-import { ExportWalletQrModal } from '../components/ExportWalletQrModal.tsx';
 import { OfflineBackupBanner } from '../components/OfflineBackupBanner.tsx';
 
 export const WalletScreen: React.FC<{
   onNavigateTab: (tab: 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem', transferSub?: number) => void;
   onOpenSubScreen: (
-    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'game' | 'casino' | 'contact',
+    sub: 'wallets' | 'settings' | 'audit' | 'payout' | 'contact',
   ) => void;
-  onOpenDonate: () => void;
   onLockNow: () => void;
-}> = ({ onNavigateTab, onOpenSubScreen, onOpenDonate, onLockNow }) => {
+}> = ({ onNavigateTab, onOpenSubScreen, onLockNow }) => {
   const v = useVault();
   const s = getLocalizedStrings(v.preferences.languageCode);
   const [showAddWallet, setShowAddWallet] = useState(false);
   const [addInitialStep, setAddInitialStep] = useState<'choose' | 'import_qr'>('choose');
-  const [showExportQr, setShowExportQr] = useState(false);
   const [showRename, setShowRename] = useState(false);
   const [renameText, setRenameText] = useState('');
   const [showCurrencies, setShowCurrencies] = useState(false);
@@ -123,20 +115,6 @@ export const WalletScreen: React.FC<{
             className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-vault-text cursor-pointer"
           >
             <Wallet className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (wallet?.hasEncryptedKey && wallet?.encryptedPrivateKey) {
-                setShowExportQr(true);
-              } else {
-                v.emitToast('Buat atau pilih wallet terenkripsi terlebih dahulu untuk membuat barcode QR impor ke HP.');
-              }
-            }}
-            title="Barcode QR untuk Impor Wallet ke HP"
-            className="p-2 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated text-nem-teal cursor-pointer"
-          >
-            <QrCode className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -235,17 +213,6 @@ export const WalletScreen: React.FC<{
                 </div>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
-                {wallet.hasEncryptedKey && wallet.encryptedPrivateKey && (
-                  <button
-                    type="button"
-                    onClick={() => setShowExportQr(true)}
-                    title="Scan barcode ini dari aplikasi HP untuk impor wallet ke HP"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-nem-teal-dark border border-nem-teal/40 text-nem-teal text-xs font-semibold hover:opacity-90 cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">QR ke HP</span>
-                  </button>
-                )}
                 <CopyInlineButton value={wallet.address} label={NemAddressValidator.shortenAddress(wallet.address)} onCopied={v.emitToast} />
               </div>
             </div>
@@ -342,11 +309,10 @@ export const WalletScreen: React.FC<{
       </VaultCard>
 
       {/* Quick Action Bar */}
-      <div className="grid grid-cols-5 gap-2">
+      <div className="grid grid-cols-4 gap-2">
         {[
           { label: s.send, icon: ArrowUpRight, color: 'text-nem-teal', bg: 'bg-nem-teal-dark', primary: true, onClick: () => onNavigateTab('transfer', 0) },
           { label: s.receive, icon: ArrowDownLeft, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark', primary: true, onClick: () => onNavigateTab('transfer', 1) },
-          { label: 'Game', icon: Gamepad2, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', primary: false, onClick: () => onOpenSubScreen('game') },
           { label: 'Kontak', icon: Users, color: 'text-nem-gold', bg: 'bg-nem-gold-dark', primary: false, onClick: () => openSaveContact('') },
           { label: s.sync, icon: RefreshCw, color: 'text-vault-text', bg: 'bg-vault-elevated', primary: false, onClick: () => void v.scanNodesAndSync(false) },
         ].map((item) => (
@@ -384,40 +350,6 @@ export const WalletScreen: React.FC<{
 
       {/* Offline Recovery Phrase Security Reminder */}
       <OfflineBackupBanner compact onOpenWallets={() => onOpenSubScreen('wallets')} />
-
-      {/* Ecosystem Menus */}
-      <VaultCard className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-bold text-vault-text">Menu Ekosistem</p>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-nem-gold">BETA</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {([
-            { id: 'casino', label: 'Kasino XEM', status: 'Lotere · BETA', icon: Dices, color: 'text-nem-cyan', bg: 'bg-nem-cyan-dark' },
-            { id: 'contact', label: 'Hubungi Kami', status: 'Kirim Pesan', icon: Mail, color: 'text-nem-gold', bg: 'bg-nem-gold-dark' },
-          ] as const).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onOpenSubScreen(item.id)}
-                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-vault-surface border border-vault-border hover:bg-vault-elevated hover:border-nem-gold/40 transition-colors text-left cursor-pointer"
-              >
-                <div className={`w-8 h-8 rounded-lg ${item.bg} flex items-center justify-center shrink-0 ${item.color}`}>
-                  <Icon className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-vault-text truncate">{item.label}</div>
-                  <div className="text-[10px] font-semibold truncate text-nem-gold">
-                    {item.status}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </VaultCard>
 
       {/* Prominent Visible Wallet Security Test Card */}
       <VaultCard className="border-nem-teal/35 space-y-3">
@@ -471,28 +403,6 @@ export const WalletScreen: React.FC<{
             })}
           </div>
         )}
-      </VaultCard>
-
-      {/* Voluntary Traktir Kopi Card */}
-      <VaultCard
-        onClick={onOpenDonate}
-        className="flex items-center gap-3 border-nem-gold/35 hover:border-nem-gold/60 p-3"
-      >
-        <img
-          src="/assets/warm_coffee.jpg"
-          alt="Traktir Kopi"
-          className="w-12 h-12 rounded-xl object-cover border border-nem-gold/30 shrink-0"
-        />
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-bold text-vault-text flex items-center gap-1.5">
-            <Coffee className="w-3.5 h-3.5 text-nem-gold" />
-            <span>Traktir Kopi (Sukarela)</span>
-          </p>
-          <p className="text-[11px] text-vault-text-secondary truncate">
-            Gratis & tanpa iklan · Dukung via USDT (BEP-20) atau XEM
-          </p>
-        </div>
-        <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
       </VaultCard>
 
       {/* Account Metrics */}
@@ -612,12 +522,6 @@ export const WalletScreen: React.FC<{
         initialStep={addInitialStep}
         onClose={() => setShowAddWallet(false)}
         onSubmit={v.addWalletWithSecurity}
-        onNotify={v.emitToast}
-      />
-
-      <ExportWalletQrModal
-        wallet={showExportQr ? wallet : null}
-        onClose={() => setShowExportQr(false)}
         onNotify={v.emitToast}
       />
 

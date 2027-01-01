@@ -839,6 +839,73 @@ async function runAll() {
     record('SSRF-02', 'Ketahanan SSRF Lanjutan', 'SSRF bypass test', false, String(err));
   }
 
+  // 25. Data Source Integrity, Official NEM Links & Menu Hygiene (nemscan.io + no HOST prompt + no Casino/Game)
+  try {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const attr = fs.readFileSync('src/components/NemOfficialAttribution.tsx', 'utf8');
+    const app = fs.readFileSync('src/App.tsx', 'utf8');
+    const walletScr = fs.readFileSync('src/screens/WalletScreen.tsx', 'utf8');
+    const usesNemscan = srv.includes("const NEMSCAN_URL = 'https://nemscan.io/';") && !/scanxemvault/i.test(srv);
+    const fixedHost =
+      srv.includes("const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';") && !srv.includes('process.env.HOST');
+    const officialLinksOk =
+      attr.includes('https://github.com/NemProject') &&
+      attr.includes('https://nem.io/') &&
+      attr.includes('https://nemproject.github.io/nem-docs/') &&
+      attr.includes('rel="noreferrer"');
+    const legacyRemoved =
+      !fs.existsSync('src/screens/GameScreen.tsx') &&
+      !fs.existsSync('src/screens/CasinoLotteryScreen.tsx') &&
+      !app.includes('DonateModal') &&
+      !walletScr.includes('Traktir Kopi') &&
+      !walletScr.includes('Menu Ekosistem');
+    const ok = usesNemscan && fixedHost && officialLinksOk && legacyRemoved;
+    record(
+      'SRC-01',
+      'Integritas Sumber & UI',
+      'Sumber nemscan.io, HOST adaptif aman, tautan resmi NEM HTTPS & kebersihan menu',
+      ok,
+      `nemscan=${usesNemscan}, fixedHost=${fixedHost}, officialLinks=${officialLinksOk}, legacyRemoved=${legacyRemoved}`,
+    );
+  } catch (err) {
+    record('SRC-01', 'Integritas Sumber & UI', 'Source & UI hygiene check', false, String(err));
+  }
+
+  // 26. IP-Pinned Outbound Proxy Guard, Least-Privilege Permissions-Policy, QR Bounds & Contact Link Guard
+  try {
+    const srv = fs.readFileSync('server.ts', 'utf8');
+    const market = fs.readFileSync('src/core/network/marketAndUtils.ts', 'utf8');
+    const settings = fs.readFileSync('src/screens/SettingsScreen.tsx', 'utf8');
+    const hasPinnedHelper =
+      srv.includes('function pinnedHttpRequest(') &&
+      srv.includes('isBlockedHost(targetIp.address)') &&
+      srv.includes('rejectUnauthorized: true');
+    const pinnedCallCount = (srv.match(/await pinnedHttpRequest\(/g) || []).length;
+    const noResidualAssertDns = !srv.includes('await assertPublicDnsHost(');
+    const strictCameraPolicy = srv.includes("Permissions-Policy', 'camera=(), microphone=(), geolocation=()'");
+    const qrBoundedAndClosed =
+      market.includes('MAX_QR_IMAGE_BYTES') &&
+      market.includes('MAX_QR_IMAGE_DIMENSION') &&
+      market.includes('bitmap.close()');
+    const contactLinkGuarded = settings.includes("contactBrowserUrl.startsWith('https://docs.google.com/')");
+    const ok =
+      hasPinnedHelper &&
+      pinnedCallCount >= 4 &&
+      noResidualAssertDns &&
+      strictCameraPolicy &&
+      qrBoundedAndClosed &&
+      contactLinkGuarded;
+    record(
+      'DNS-02',
+      'Penguatan Mendalam',
+      'Koneksi outbound terkunci IP, Permissions-Policy ketat, batas QR & guard tautan',
+      ok,
+      `pinnedHelper=${hasPinnedHelper}, pinnedCalls=${pinnedCallCount}, noLegacyDnsGap=${noResidualAssertDns}, cameraPolicy=${strictCameraPolicy}, qrBounds=${qrBoundedAndClosed}, contactGuard=${contactLinkGuarded}`,
+    );
+  } catch (err) {
+    record('DNS-02', 'Penguatan Mendalam', 'Deep hardening check', false, String(err));
+  }
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.length - passedCount;
   console.log(`\nSUMMARY: ${passedCount}/${results.length} PASSED, ${failedCount} FAILED`);
