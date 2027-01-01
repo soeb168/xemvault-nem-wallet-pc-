@@ -12,7 +12,7 @@ export interface SecurityAuditProgress {
   partialReport: SecurityAuditReport;
 }
 
-const TOTAL_CHECKS = 12;
+const TOTAL_CHECKS = 10;
 
 function buildReport(checks: SecurityCheckItem[], startMs: number): SecurityAuditReport {
   const passCount = checks.filter((c) => c.severity === 'PASS').length;
@@ -27,66 +27,6 @@ function buildReport(checks: SecurityCheckItem[], startMs: number): SecurityAudi
     checks: [...checks],
     testedAtMs: Date.now(),
     durationMs: Math.max(1, Math.round(performance.now() - startMs)),
-  };
-}
-
-async function checkPoloniexSecurityLive(prefs: VaultPreferences): Promise<SecurityCheckItem> {
-  const hasPoloniexKeys = Boolean(prefs.poloniexApiKeyEnc && prefs.poloniexApiSecretEnc);
-  const start = performance.now();
-  let reachable = false;
-  let latencyMs = 0;
-  let lastPrice = '';
-  let probeNote = '';
-
-  try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3500);
-    const resp = await fetch('/api/exchange/proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        url: 'https://api.poloniex.com/markets/XEM_USDT/ticker24h',
-        method: 'GET',
-      }),
-    });
-    window.clearTimeout(timer);
-    latencyMs = Math.max(1, Math.round(performance.now() - start));
-    const json = (await resp.json().catch(() => null)) as {
-      ok?: boolean;
-      status?: number;
-      data?: { close?: string; price?: string };
-      error?: string;
-    } | null;
-
-    if (resp.ok && json?.ok) {
-      reachable = true;
-      lastPrice = String(json.data?.close || json.data?.price || '').trim();
-    } else if (resp.status === 429 || json?.status === 429) {
-      reachable = true;
-      probeNote = 'Batas laju sementara (HTTP 429) — dilindungi micro-cache';
-    } else {
-      probeNote = json?.error || `Status HTTP ${json?.status || resp.status}`;
-    }
-  } catch (err) {
-    latencyMs = Math.max(1, Math.round(performance.now() - start));
-    probeNote = err instanceof Error && err.name === 'AbortError' ? 'Timeout >3.5s' : 'Tidak dapat dijangkau saat ini';
-  }
-
-  const keyEncStatus = hasPoloniexKeys ? 'API Key Poloniex terenkripsi AES-256-GCM' : 'Mode publik aman (tanpa API Key)';
-  const severity = reachable ? 'PASS' : 'WARN';
-  const summary = reachable
-    ? `Poloniex HTTPS aktif (${latencyMs}ms)${lastPrice ? ` · XEM/USDT ${lastPrice}` : ''} · ${keyEncStatus}`
-    : `Koneksi Poloniex tertunda (${probeNote || 'offline'}) · ${keyEncStatus}`;
-
-  return {
-    id: 'poloniex_trade_security',
-    title: 'Keamanan & Koneksi Trading Poloniex (Live)',
-    category: 'Trading API',
-    severity,
-    summary,
-    detail: `Host resmi: https://api.poloniex.com (allowlist ketat server-side, tanpa redirect bebas, HMAC-SHA256 lokal). Latensi=${latencyMs}ms, API Key=${hasPoloniexKeys ? 'Terenkripsi' : 'Publik'}. Jangan pernah aktifkan izin Withdraw di Poloniex.`,
-    durationMs: latencyMs,
   };
 }
 
@@ -148,27 +88,6 @@ export const WalletSecurityAuditor = {
         detail: isTls
           ? `Koneksi ke ${activeNode?.name ?? prefs.activeNodeUrl} dilindungi TLS. Node HTTP tersimpan: ${insecureCount}.`
           : 'Pindahkan ke node HTTPS port 7891 agar metadata alamat & broadcast terenkripsi.',
-        durationMs: 1,
-      },
-      'Memeriksa isolasi bursa & kunci pemilik…',
-    );
-
-    const configuredExchanges = [
-      prefs.poloniexApiKeyEnc && prefs.poloniexApiSecretEnc ? 'Poloniex' : null,
-      prefs.gateIoApiKeyEnc && prefs.gateIoApiSecretEnc ? 'Gate.io' : null,
-      prefs.coincheckApiKeyEnc && prefs.coincheckApiSecretEnc ? 'Coincheck' : null,
-      prefs.yobitApiKeyEnc && prefs.yobitApiSecretEnc ? 'YoBit' : null,
-      prefs.bitbnsApiKeyEnc && prefs.bitbnsApiSecretEnc ? 'Bitbns' : null,
-      prefs.zaifApiKeyEnc && prefs.zaifApiSecretEnc ? 'Zaif' : null,
-    ].filter((name): name is string => Boolean(name));
-    emit(
-      {
-        id: 'exchange_api_isolation',
-        title: 'Isolasi API Key 6 Bursa Trading',
-        category: 'Trading API',
-        severity: 'PASS',
-        summary: 'Kredensial API disimpan terenkripsi lokal & dibatasi host HTTPS resmi',
-        detail: `Terkonfigurasi: ${configuredExchanges.length ? configuredExchanges.join(', ') : 'Belum ada'}. Allowlist ketat: Poloniex, Gate.io, Coincheck, YoBit, Bitbns & Zaif.`,
         durationMs: 1,
       },
       'Memeriksa kunci pemilik & pelindung layar…',
@@ -242,14 +161,8 @@ export const WalletSecurityAuditor = {
         detail: 'Seluruh tanda tangan transaksi dilakukan langsung di browser pengguna.',
         durationMs: 1,
       },
-      'Menguji AES-256-GCM, Ed25519, BIP-39 & Poloniex…',
+      'Menguji AES-256-GCM, Ed25519 & BIP-39 lokal…',
     );
-
-    // Kick off live Poloniex network probe in parallel with async crypto checks
-    const poloniexPromise = checkPoloniexSecurityLive(prefs).then((res) => {
-      emit(res, checks.length >= TOTAL_CHECKS - 1 ? 'Menyelesaikan audit…' : 'Menguji Kriptografi Pasca-Kuantum…');
-      return res;
-    });
 
     // Yield once so instant results paint on screen before WebCrypto/lattice checks run
     await new Promise<void>((r) => setTimeout(r, 0));
@@ -407,10 +320,8 @@ export const WalletSecurityAuditor = {
         detail: `ML-KEM=${pqRes.kyberRoundTripPassed}, Anti-Tamper KEM=${pqRes.kyberTamperRejected}, ML-DSA=${pqRes.dilithiumSignVerifyPassed}, Anti-Pemalsuan=${pqRes.dilithiumForgeryRejected}, Cadangan Pulih V2=${pqRes.portableBackupPassed}, Bukti ML-DSA=${pqRes.proofSignVerifyPassed}.`,
         durationMs: Math.max(1, Math.round(performance.now() - pqStart)),
       },
-      'Menunggu hasil Poloniex…',
+      'Menyelesaikan audit…',
     );
-
-    await poloniexPromise;
 
     // Sort with highest priority checks first (FAIL, WARN, then fast PASS/core crypto)
     const severityOrder = { FAIL: 0, WARN: 1, PASS: 2 } as const;

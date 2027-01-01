@@ -19,7 +19,7 @@ const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? 
 const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
 const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '2.5.0';
+const SERVER_VERSION = '2.6.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
