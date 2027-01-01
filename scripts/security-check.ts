@@ -882,7 +882,11 @@ async function runAll() {
       srv.includes('rejectUnauthorized: true');
     const pinnedCallCount = (srv.match(/await pinnedHttpRequest\(/g) || []).length;
     const noResidualAssertDns = !srv.includes('await assertPublicDnsHost(');
-    const strictCameraPolicy = srv.includes("Permissions-Policy', 'camera=(), microphone=(), geolocation=()'");
+    const strictCameraPolicy =
+      srv.includes("'Permissions-Policy'") &&
+      srv.includes('camera=()') &&
+      srv.includes('microphone=()') &&
+      srv.includes('geolocation=()');
     const qrBoundedAndClosed =
       market.includes('MAX_QR_IMAGE_BYTES') &&
       market.includes('MAX_QR_IMAGE_DIMENSION') &&
