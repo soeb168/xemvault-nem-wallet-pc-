@@ -45,26 +45,12 @@ Jika Anda ingin keduanya langsung terlihat berdampingan di halaman utama GitHub:
    ```
 2. Pindahkan file proyek Android yang ada ke subfolder **`android/`** (dengan `git mv` agar riwayat Git tetap utuh).
 3. Salin seluruh file proyek PC ini (tanpa `node_modules/` dan `dist/`) ke subfolder **`pc/`**.
-4. Salin `README.md` (yang berisi 2 video Wallet HP & Wallet PC di atas) ke root repositori, lalu commit & push:
+4. Salin `README.md` ke root repositori, lalu commit & push:
    ```bash
    git add .
    git commit -m "Organize monorepo: android/ (Wallet HP) and pc/ (Wallet PC)"
    git push origin main
    ```
-
----
-
-## Cara Menampilkan Video Langsung di Atas `README.md` GitHub
-
-GitHub Markdown tidak memutar file `.mp4` relatif dari folder dengan tag HTML `<video>`, jadi gunakan cara resmi GitHub ini agar video langsung bisa diputar:
-
-1. Rekam video singkat demo **Wallet HP** (`.mp4`) dan **Wallet PC** (`.mp4`).
-2. (Opsional) Simpan salinannya di folder `docs/media/`:
-   - `docs/media/xemvault-hp-demo.mp4`
-   - `docs/media/xemvault-pc-demo.mp4`
-3. Buka `README.md` langsung di web GitHub → klik **Edit** (ikon pensil).
-4. **Seret & lepas (*drag-and-drop*)** file `.mp4` tersebut ke dalam kolom **Wallet HP** dan **Wallet PC** di bagian paling atas `README.md`.
-5. GitHub otomatis mengunggah video dan menyisipkan tautan `https://github.com/user-attachments/assets/...` yang tampil sebagai **pemutar video interaktif langsung**.
 
 ---
 

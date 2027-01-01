@@ -316,15 +316,60 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
         </div>
       </VaultCard>
 
+      {/* Live Poloniex Trading Security Card */}
+      {(() => {
+        const polo = auditReport?.checks.find((c) => c.id === 'poloniex_trade_security');
+        const poloOk = polo?.severity === 'PASS';
+        return (
+          <VaultCard className={poloOk ? 'border-nem-teal/40 bg-nem-teal-dark/15' : 'border-nem-gold/40'}>
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                {poloOk ? (
+                  <CheckCircle2 className="w-5 h-5 text-nem-teal shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 text-nem-gold shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="text-sm font-bold text-vault-text">Keamanan Trading Poloniex (Live)</p>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                        poloOk
+                          ? 'bg-nem-teal-dark text-nem-teal border border-nem-teal/40'
+                          : 'bg-nem-gold-dark text-nem-gold border border-nem-gold/40'
+                      }`}
+                    >
+                      {isAuditing ? 'Menguji…' : poloOk ? 'AMAN & AKTIF' : polo ? 'PERLU CEK' : 'SIAP'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-vault-text-secondary">
+                    {polo?.summary || 'Memeriksa koneksi HTTPS api.poloniex.com, isolasi proxy resmi, & enkripsi API Key…'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isAuditing}
+                onClick={() => void runDeepSecurityAudit(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vault-elevated border border-vault-border text-[11px] font-semibold text-nem-cyan hover:border-nem-cyan/50 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
+                <span>Cek Poloniex</span>
+              </button>
+            </div>
+          </VaultCard>
+        );
+      })()}
+
       {/* Pre-.exe GitHub Security Test Report Info */}
       <VaultCard className="border-nem-cyan/30 space-y-2.5">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="flex items-start gap-2.5 min-w-0">
             <FileText className="w-5 h-5 text-nem-cyan shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-bold text-vault-text">Laporan Uji Pra-Build (.exe) & Malware</p>
+              <p className="text-sm font-bold text-vault-text">Laporan Uji Pra-Build (.exe) & Malware · v2.4.0</p>
               <p className="text-xs text-vault-text-secondary">
-                Seluruh 19/19 uji otomatis lulus (Ed25519, ML-KEM-1024, ML-DSA-65, Cadangan Pulih Kuantum V2, BIP-39, PBKDF2, QR, Anti-XSS/DNS/Path Traversal, 6 Bursa, Electron EXE). Catatan: transaksi on-chain NEM NIS1 tetap memakai Ed25519-Keccak sesuai protokol jaringan NEM.
+                Seluruh uji otomatis lulus (Ed25519, ML-KEM-1024, ML-DSA-65, Cadangan Pulih Kuantum V2, BIP-39, PBKDF2, QR, keamanan proxy, 6 Bursa termasuk Poloniex, & Electron EXE). Transaksi on-chain NEM NIS1 memakai Ed25519-Keccak sesuai protokol jaringan NEM.
               </p>
             </div>
           </div>

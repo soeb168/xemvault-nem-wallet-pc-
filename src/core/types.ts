@@ -1,7 +1,7 @@
 export type NemNetworkId = 'MAINNET' | 'TESTNET';
 export type ThemeMode = 'DARK' | 'LIGHT' | 'SYSTEM';
 export type LayoutWidth = 'FULL' | 'MEDIUM' | 'COMPACT';
-export type WalletLockType = 'NONE' | 'PASSWORD' | 'PATTERN' | 'BIOMETRIC';
+export type WalletLockType = 'NONE' | 'PASSWORD' | 'PATTERN';
 export type ExchangeId = 'POLONIEX' | 'GATE_IO' | 'COINCHECK' | 'YOBIT' | 'BITBNS' | 'ZAIF';
 export type AuditSeverity = 'PASS' | 'WARN' | 'FAIL';
 
@@ -217,6 +217,8 @@ export interface AppUpdateCheckResult {
   assets?: AppUpdateAsset[];
   cached?: boolean;
   stale?: boolean;
+  noReleaseYet?: boolean;
+  upToDate?: boolean;
   hasUpdate: boolean;
   checkedAtMs: number;
 }
@@ -370,7 +372,7 @@ export const NEM_DEFAULT_TESTNET_URL = 'https://ntn1.dusanjp.com:7891';
 export const DEFAULT_SERVICE_FEE_ADDRESS = 'NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD';
 export const DEFAULT_CONTACT_SHEET_URL =
   'https://script.google.com/macros/s/AKfycbx8utZHcrumpcbcWhCGluszqYVmyXkENH5dqcggQSuskunt119GmAWRHldKMiu3r8T4/exec';
-export const APP_VERSION = '2.3.0';
+export const APP_VERSION = '2.4.0';
 
 export const NEM_SEED_NODES: SeedNode[] = [
   { name: 'nem09.symbol-node.com (SSL)', url: NEM_DEFAULT_MAINNET_URL, region: 'nemscan.io • TLS', network: 'MAINNET', isDefaultSeed: true },

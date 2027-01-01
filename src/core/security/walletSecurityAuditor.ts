@@ -5,6 +5,65 @@ import { NemAddressValidator } from './nemAddressValidator.ts';
 import { NemCryptoEngine } from './nemCryptoEngine.ts';
 import { QuantumVaultEngine } from './quantumVaultEngine.ts';
 
+async function checkPoloniexSecurityLive(prefs: VaultPreferences): Promise<SecurityCheckItem> {
+  const hasPoloniexKeys = Boolean(prefs.poloniexApiKeyEnc && prefs.poloniexApiSecretEnc);
+  const start = performance.now();
+  let reachable = false;
+  let latencyMs = 0;
+  let lastPrice = '';
+  let probeNote = '';
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch('/api/exchange/proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        url: 'https://api.poloniex.com/markets/XEM_USDT/ticker24h',
+        method: 'GET',
+      }),
+    });
+    window.clearTimeout(timer);
+    latencyMs = Math.max(1, Math.round(performance.now() - start));
+    const json = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      status?: number;
+      data?: { close?: string; price?: string };
+      error?: string;
+    } | null;
+
+    if (resp.ok && json?.ok) {
+      reachable = true;
+      lastPrice = String(json.data?.close || json.data?.price || '').trim();
+    } else if (resp.status === 429 || json?.status === 429) {
+      reachable = true;
+      probeNote = 'Batas laju sementara (HTTP 429) — dilindungi micro-cache';
+    } else {
+      probeNote = json?.error || `Status HTTP ${json?.status || resp.status}`;
+    }
+  } catch (err) {
+    latencyMs = Math.max(1, Math.round(performance.now() - start));
+    probeNote = err instanceof Error && err.name === 'AbortError' ? 'Timeout >5s' : 'Tidak dapat dijangkau saat ini';
+  }
+
+  const keyEncStatus = hasPoloniexKeys ? 'API Key Poloniex terenkripsi AES-256-GCM' : 'Mode publik aman (tanpa API Key)';
+  const severity = reachable ? 'PASS' : 'WARN';
+  const summary = reachable
+    ? `Poloniex HTTPS aktif (${latencyMs}ms)${lastPrice ? ` · XEM/USDT ${lastPrice}` : ''} · ${keyEncStatus}`
+    : `Koneksi Poloniex tertunda (${probeNote || 'offline'}) · ${keyEncStatus}`;
+
+  return {
+    id: 'poloniex_trade_security',
+    title: 'Keamanan & Koneksi Trading Poloniex (Live)',
+    category: 'Trading API',
+    severity,
+    summary,
+    detail: `Host resmi: https://api.poloniex.com (allowlist ketat server-side, tanpa redirect bebas, HMAC-SHA256 lokal). Latensi=${latencyMs}ms, API Key=${hasPoloniexKeys ? 'Terenkripsi' : 'Publik'}. Jangan pernah aktifkan izin Withdraw di Poloniex.`,
+  };
+}
+
 export const WalletSecurityAuditor = {
   async runDeepAudit(
     prefs: VaultPreferences,
@@ -12,119 +71,133 @@ export const WalletSecurityAuditor = {
     wallets: WalletAccountEntity[],
     activeNode: NodeEntity | null,
   ): Promise<SecurityAuditReport> {
-    const checks: SecurityCheckItem[] = [];
+    // Run all independent cryptographic & live Poloniex security probes in parallel for fast response
+    const [keystoreCheck, pqCheck, bip39Check, edCheck, poloniexCheck] = await Promise.all([
+      // 1. Web Crypto AES-256-GCM Vault check
+      (async (): Promise<SecurityCheckItem> => {
+        try {
+          const probe = `xemvault-audit-probe-${Date.now()}-${Math.random()}`;
+          const enc1 = await KeystoreVault.encrypt(probe);
+          const enc2 = await KeystoreVault.encrypt(probe);
+          const dec1 = await KeystoreVault.decrypt(enc1);
+          const nonceUnique = enc1 !== enc2;
+          const roundTripOk = dec1 === probe;
+          const tampered = enc1.slice(0, -2) + (enc1.endsWith('AA') ? 'BB' : 'AA');
+          let tamperRejected = false;
+          try {
+            await KeystoreVault.decrypt(tampered);
+          } catch {
+            tamperRejected = true;
+          }
+          const passed = nonceUnique && roundTripOk && tamperRejected;
+          return {
+            id: 'keystore_aes',
+            title: 'Brankas Web Crypto AES-256-GCM',
+            category: 'Penyimpanan Kunci',
+            severity: passed ? 'PASS' : 'FAIL',
+            summary: passed ? 'Enkripsi terautentikasi, IV acak unik, & anti-tamper lolos' : 'Uji brankas gagal',
+            detail: `Round-trip=${roundTripOk}, IV Unik=${nonceUnique}, Anti-Tamper GCM=${tamperRejected}.`,
+          };
+        } catch (err) {
+          return {
+            id: 'keystore_aes',
+            title: 'Brankas Web Crypto AES-256-GCM',
+            category: 'Penyimpanan Kunci',
+            severity: 'FAIL',
+            summary: 'Gagal mengakses Web Crypto API',
+            detail: err instanceof Error ? err.message : 'Error tidak diketahui',
+          };
+        }
+      })(),
 
-    // 1. Web Crypto AES-256-GCM Vault check
-    try {
-      const probe = `xemvault-audit-probe-${Date.now()}-${Math.random()}`;
-      const enc1 = await KeystoreVault.encrypt(probe);
-      const enc2 = await KeystoreVault.encrypt(probe);
-      const dec1 = await KeystoreVault.decrypt(enc1);
-      const nonceUnique = enc1 !== enc2;
-      const roundTripOk = dec1 === probe;
-      const tampered = enc1.slice(0, -2) + (enc1.endsWith('AA') ? 'BB' : 'AA');
-      let tamperRejected = false;
-      try {
-        await KeystoreVault.decrypt(tampered);
-      } catch {
-        tamperRejected = true;
-      }
-      const passed = nonceUnique && roundTripOk && tamperRejected;
-      checks.push({
-        id: 'keystore_aes',
-        title: 'Brankas Web Crypto AES-256-GCM',
-        category: 'Penyimpanan Kunci',
-        severity: passed ? 'PASS' : 'FAIL',
-        summary: passed ? 'Enkripsi terautentikasi, IV acak unik, & anti-tamper lolos' : 'Uji brankas gagal',
-        detail: `Round-trip=${roundTripOk}, IV Unik=${nonceUnique}, Anti-Tamper GCM=${tamperRejected}.`,
-      });
-    } catch (err) {
-      checks.push({
-        id: 'keystore_aes',
-        title: 'Brankas Web Crypto AES-256-GCM',
-        category: 'Penyimpanan Kunci',
-        severity: 'FAIL',
-        summary: 'Gagal mengakses Web Crypto API',
-        detail: err instanceof Error ? err.message : 'Error tidak diketahui',
-      });
-    }
+      // 2. Real Post-Quantum self-test (ML-KEM-1024 + ML-DSA-65 + SHA3-512)
+      (async (): Promise<SecurityCheckItem> => {
+        const pqRes = await QuantumVaultEngine.runSelfTest();
+        const pqPassed =
+          pqRes.kyberRoundTripPassed &&
+          pqRes.kyberTamperRejected &&
+          pqRes.dilithiumSignVerifyPassed &&
+          pqRes.dilithiumForgeryRejected &&
+          pqRes.portableBackupPassed &&
+          pqRes.proofSignVerifyPassed;
+        return {
+          id: 'pq_hybrid',
+          title: 'Kriptografi Pasca-Kuantum (ML-KEM-1024 & ML-DSA-65)',
+          category: 'Pasca-Kuantum',
+          severity: pqPassed ? 'PASS' : 'FAIL',
+          summary: pqPassed
+            ? 'Enkripsi, tanda tangan, bukti kepemilikan & cadangan pulih PQ aktif serta lolos anti-tamper'
+            : 'Uji mandiri PQ gagal',
+          detail: `ML-KEM=${pqRes.kyberRoundTripPassed}, Anti-Tamper KEM=${pqRes.kyberTamperRejected}, ML-DSA=${pqRes.dilithiumSignVerifyPassed}, Anti-Pemalsuan=${pqRes.dilithiumForgeryRejected}, Cadangan Pulih V2=${pqRes.portableBackupPassed}, Bukti ML-DSA=${pqRes.proofSignVerifyPassed}.`,
+        };
+      })(),
 
-    // 2. Real Post-Quantum self-test (ML-KEM-1024 + ML-DSA-65 + SHA3-512)
-    const pqRes = await QuantumVaultEngine.runSelfTest();
-    const pqPassed =
-      pqRes.kyberRoundTripPassed &&
-      pqRes.kyberTamperRejected &&
-      pqRes.dilithiumSignVerifyPassed &&
-      pqRes.dilithiumForgeryRejected &&
-      pqRes.portableBackupPassed &&
-      pqRes.proofSignVerifyPassed;
-    checks.push({
-      id: 'pq_hybrid',
-      title: 'Kriptografi Pasca-Kuantum (ML-KEM-1024 & ML-DSA-65)',
-      category: 'Pasca-Kuantum',
-      severity: pqPassed ? 'PASS' : 'FAIL',
-      summary: pqPassed
-        ? 'Enkripsi, tanda tangan, bukti kepemilikan & cadangan pulih PQ aktif serta lolos anti-tamper'
-        : 'Uji mandiri PQ gagal',
-      detail: `ML-KEM=${pqRes.kyberRoundTripPassed}, Anti-Tamper KEM=${pqRes.kyberTamperRejected}, ML-DSA=${pqRes.dilithiumSignVerifyPassed}, Anti-Pemalsuan=${pqRes.dilithiumForgeryRejected}, Cadangan Pulih V2=${pqRes.portableBackupPassed}, Bukti ML-DSA=${pqRes.proofSignVerifyPassed}.`,
-    });
+      // 3. BIP-39 24-word mnemonic + passphrase isolation
+      (async (): Promise<SecurityCheckItem> => {
+        try {
+          const words24 = MnemonicWalletEngine.generateMnemonicWords(true);
+          const phrase = words24.join(' ');
+          MnemonicWalletEngine.validateMnemonicPhrase(phrase);
+          const w1 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passA', 'MAINNET');
+          const w2 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passB', 'MAINNET');
+          const isolated = w1.wallet.address !== w2.wallet.address;
+          const ok = words24.length === 24 && isolated;
+          return {
+            id: 'bip39_mnemonic',
+            title: 'Frasa Kata BIP-39 (24 Kata + Passphrase)',
+            category: 'Seed & Pemulihan',
+            severity: ok ? 'PASS' : 'FAIL',
+            summary: ok ? 'Entropi 256-bit, checksum valid, & isolasi passphrase lolos' : 'Uji BIP-39 gagal',
+            detail: `Panjang=${words24.length} kata, Isolasi Passphrase=${isolated}.`,
+          };
+        } catch (err) {
+          return {
+            id: 'bip39_mnemonic',
+            title: 'Frasa Kata BIP-39 (24 Kata + Passphrase)',
+            category: 'Seed & Pemulihan',
+            severity: 'FAIL',
+            summary: 'Gagal memverifikasi generator BIP-39',
+            detail: err instanceof Error ? err.message : 'Error',
+          };
+        }
+      })(),
 
-    // 3. BIP-39 24-word mnemonic + passphrase isolation
-    try {
-      const words24 = MnemonicWalletEngine.generateMnemonicWords(true);
-      const phrase = words24.join(' ');
-      MnemonicWalletEngine.validateMnemonicPhrase(phrase);
-      const w1 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passA', 'MAINNET');
-      const w2 = await MnemonicWalletEngine.deriveWalletFromMnemonic(phrase, 'passB', 'MAINNET');
-      const isolated = w1.wallet.address !== w2.wallet.address;
-      const ok = words24.length === 24 && isolated;
-      checks.push({
-        id: 'bip39_mnemonic',
-        title: 'Frasa Kata BIP-39 (24 Kata + Passphrase)',
-        category: 'Seed & Pemulihan',
-        severity: ok ? 'PASS' : 'FAIL',
-        summary: ok ? 'Entropi 256-bit, checksum valid, & isolasi passphrase lolos' : 'Uji BIP-39 gagal',
-        detail: `Panjang=${words24.length} kata, Isolasi Passphrase=${isolated}.`,
-      });
-    } catch (err) {
-      checks.push({
-        id: 'bip39_mnemonic',
-        title: 'Frasa Kata BIP-39 (24 Kata + Passphrase)',
-        category: 'Seed & Pemulihan',
-        severity: 'FAIL',
-        summary: 'Gagal memverifikasi generator BIP-39',
-        detail: err instanceof Error ? err.message : 'Error',
-      });
-    }
+      // 4. Ed25519-Keccak NEM NIS1 key derivation
+      (async (): Promise<SecurityCheckItem> => {
+        try {
+          const gen = NemCryptoEngine.generateNewWallet('MAINNET');
+          const re = NemCryptoEngine.deriveFromPrivateKeyHex(gen.privateKeyHex, 'MAINNET');
+          const validAddr = NemAddressValidator.isValidAddress(gen.address, 'MAINNET');
+          const checksumOk = NemCryptoEngine.isValidAddressChecksum(gen.address);
+          const det = gen.address === re.address && gen.publicKeyHex === re.publicKeyHex;
+          const ok = validAddr && checksumOk && det;
+          return {
+            id: 'ed25519_keccak',
+            title: 'Derivasi Kunci NEM NIS1 (Ed25519-Keccak)',
+            category: 'Kriptografi Inti',
+            severity: ok ? 'PASS' : 'FAIL',
+            summary: ok ? 'Derivasi deterministik & checksum Base32 akurat' : 'Uji Ed25519-Keccak gagal',
+            detail: `Format Base32 Mainnet=${validAddr}, Checksum=${checksumOk}, Deterministik=${det}.`,
+          };
+        } catch (err) {
+          return {
+            id: 'ed25519_keccak',
+            title: 'Derivasi Kunci NEM NIS1 (Ed25519-Keccak)',
+            category: 'Kriptografi Inti',
+            severity: 'FAIL',
+            summary: 'Gagal menguji Ed25519-Keccak',
+            detail: err instanceof Error ? err.message : 'Error',
+          };
+        }
+      })(),
 
-    // 4. Ed25519-Keccak NEM NIS1 key derivation
-    try {
-      const gen = NemCryptoEngine.generateNewWallet('MAINNET');
-      const re = NemCryptoEngine.deriveFromPrivateKeyHex(gen.privateKeyHex, 'MAINNET');
-      const validAddr = NemAddressValidator.isValidAddress(gen.address, 'MAINNET');
-      const checksumOk = NemCryptoEngine.isValidAddressChecksum(gen.address);
-      const det = gen.address === re.address && gen.publicKeyHex === re.publicKeyHex;
-      const ok = validAddr && checksumOk && det;
-      checks.push({
-        id: 'ed25519_keccak',
-        title: 'Derivasi Kunci NEM NIS1 (Ed25519-Keccak)',
-        category: 'Kriptografi Inti',
-        severity: ok ? 'PASS' : 'FAIL',
-        summary: ok ? 'Derivasi deterministik & checksum Base32 akurat' : 'Uji Ed25519-Keccak gagal',
-        detail: `Format Base32 Mainnet=${validAddr}, Checksum=${checksumOk}, Deterministik=${det}.`,
-      });
-    } catch (err) {
-      checks.push({
-        id: 'ed25519_keccak',
-        title: 'Derivasi Kunci NEM NIS1 (Ed25519-Keccak)',
-        category: 'Kriptografi Inti',
-        severity: 'FAIL',
-        summary: 'Gagal menguji Ed25519-Keccak',
-        detail: err instanceof Error ? err.message : 'Error',
-      });
-    }
+      // 5. Live Poloniex trading security & connectivity check
+      checkPoloniexSecurityLive(prefs),
+    ]);
 
-    // 5. CSPRNG entropy check
+    const checks: SecurityCheckItem[] = [keystoreCheck, pqCheck, bip39Check, edCheck];
+
+    // 6. CSPRNG entropy check
     const a = new Uint8Array(32);
     const b = new Uint8Array(32);
     crypto.getRandomValues(a);
@@ -140,21 +213,27 @@ export const WalletSecurityAuditor = {
       detail: `Sampel 256-bit unik=${distinct}, non-zero=${nonZero}.`,
     });
 
-    // 6. Active Node TLS/HTTPS check
+    // 7. Live Poloniex check
+    checks.push(poloniexCheck);
+
+    // 8. Active Node TLS/HTTPS & Responsiveness check
     const isTls = activeNode ? activeNode.isTls : NemAddressValidator.isSecureHttps(prefs.activeNodeUrl);
     const insecureCount = nodes.filter((n) => !n.isTls).length;
+    const onlineCount = nodes.filter((n) => n.network === prefs.selectedNetwork && n.online).length;
     checks.push({
       id: 'node_tls',
-      title: 'Keamanan Transport Node (HTTPS/TLS)',
+      title: 'Keamanan & Respons Node NIS1 (HTTPS/TLS)',
       category: 'Jaringan',
-      severity: isTls ? 'PASS' : 'WARN',
-      summary: isTls ? 'Node aktif menggunakan TLS/HTTPS terenkripsi' : 'Node aktif memakai HTTP tanpa enkripsi',
+      severity: isTls && onlineCount > 0 ? 'PASS' : 'WARN',
+      summary: isTls
+        ? `Node TLS aktif (${activeNode?.latencyMs || 0}ms) · ${onlineCount} node siap failover`
+        : 'Node aktif memakai HTTP tanpa enkripsi',
       detail: isTls
         ? `Koneksi ke ${activeNode?.name ?? prefs.activeNodeUrl} dilindungi TLS. Node HTTP tersimpan: ${insecureCount}.`
         : 'Pindahkan ke node HTTPS port 7891 agar metadata alamat & broadcast terenkripsi.',
     });
 
-    // 7. Exchange API key isolation
+    // 9. Exchange API key isolation (all 6 exchanges)
     const configuredExchanges = [
       prefs.poloniexApiKeyEnc && prefs.poloniexApiSecretEnc ? 'Poloniex' : null,
       prefs.gateIoApiKeyEnc && prefs.gateIoApiSecretEnc ? 'Gate.io' : null,
@@ -172,7 +251,25 @@ export const WalletSecurityAuditor = {
       detail: `Terkonfigurasi: ${configuredExchanges.length ? configuredExchanges.join(', ') : 'Belum ada'}. Allowlist ketat: Poloniex, Gate.io, Coincheck, YoBit, Bitbns & Zaif.`,
     });
 
-    // 8. Screen Shield
+    // 10. Password / Pattern Lock
+    const hasSecretLock = Boolean(
+      prefs.walletLockEnabled &&
+        ((prefs.lockPasswordHash && prefs.lockPasswordSalt) || (prefs.lockPatternHash && prefs.lockPatternSalt)),
+    );
+    checks.push({
+      id: 'owner_lock',
+      title: 'Kunci Akses Pemilik (Password / Pola 3×3)',
+      category: 'Perangkat',
+      severity: hasSecretLock ? 'PASS' : 'WARN',
+      summary: hasSecretLock
+        ? `Aktif (${prefs.walletLockType === 'PATTERN' ? 'Pola 3×3' : 'Password PBKDF2 100k iterasi'})`
+        : 'Belum aktif — atur password atau pola di Pengaturan',
+      detail: hasSecretLock
+        ? 'Membuka dompet & setiap pengiriman XEM dilindungi verifikasi pemilik dengan jeda anti-tebak otomatis.'
+        : 'Aktifkan kunci Password PBKDF2 atau Pola 3×3 untuk mencegah akses tanpa izin.',
+    });
+
+    // 11. Screen Shield
     checks.push({
       id: 'screen_shield',
       title: 'Pelindung Layar (Anti-Intip Tab)',
@@ -184,7 +281,7 @@ export const WalletSecurityAuditor = {
         : 'Aktifkan kembali Pelindung Layar di Pengaturan agar data sensitif tetap aman.',
     });
 
-    // 9. Post-quantum backup status
+    // 12. Post-quantum backup status
     const unbackedWallets = wallets.filter((w) => w.hasEncryptedKey && (!w.hasMnemonicBackup || !w.pqProtected));
     checks.push({
       id: 'pq_wallet_backup',
@@ -203,7 +300,7 @@ export const WalletSecurityAuditor = {
           : `Perlu tindakan pada: ${unbackedWallets.map((w) => w.label).join(', ')}. Gunakan tombol "Cadangkan & Segel PQ".`,
     });
 
-    // 10. Local-only isolation
+    // 13. Local-only isolation
     checks.push({
       id: 'backup_isolation',
       title: 'Isolasi Penyimpanan Lokal (Non-Custodial)',

@@ -19,7 +19,7 @@ const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? 
 const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
 const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '2.3.0';
+const SERVER_VERSION = '2.4.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
@@ -1361,7 +1361,18 @@ async function startServer() {
           }
         }
         if (!parsedRaw) {
-          res.status(404).json({ error: 'Belum ada rilis resmi yang dipublikasikan.' });
+          res.json({
+            tag_name: `v${SERVER_VERSION}`,
+            name: `XemVault v${SERVER_VERSION}`,
+            body: 'Anda sedang menjalankan rilis resmi terbaru XemVault.',
+            published_at: '',
+            html_url: `https://github.com/${GITHUB_REPO}/releases`,
+            assets: [],
+            upToDate: true,
+            noReleaseYet: true,
+            cached: false,
+            stale: false,
+          });
           return;
         }
       } else if (!resp.ok) {

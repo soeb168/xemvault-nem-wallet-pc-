@@ -480,13 +480,25 @@ export const WalletScreen: React.FC<{
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenSubScreen('payout')}
-            className="text-xs font-medium text-nem-cyan hover:underline cursor-pointer"
-          >
-            Monitor {s.payout} →
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={v.syncStatus.kind === 'scanning'}
+              onClick={() => void v.scanNodesAndSync(false)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-vault-card border border-vault-border text-[11px] font-semibold text-nem-teal hover:bg-vault-elevated cursor-pointer disabled:opacity-50"
+              title="Cek status transaksi on-chain terbaru"
+            >
+              <RefreshCw className={`w-3 h-3 ${v.syncStatus.kind === 'scanning' ? 'animate-spin' : ''}`} />
+              <span>Cek Status</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenSubScreen('payout')}
+              className="text-xs font-medium text-nem-cyan hover:underline cursor-pointer"
+            >
+              Monitor {s.payout} →
+            </button>
+          </div>
         </div>
 
         {v.transactions.length === 0 ? (

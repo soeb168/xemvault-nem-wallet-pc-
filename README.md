@@ -1,19 +1,8 @@
-# XemVault — NEM (XEM) NIS1 Wallet (HP & PC) · v2.2.0
+# XemVault — NEM (XEM) NIS1 Wallet (HP & PC) · v2.4.0
 
 Satu nama repositori resmi (**`soeb168/xemvault-nem-wallet`**) untuk **2 versi non-custodial**: **Wallet HP (Android)** dan **Wallet PC (Web / Desktop)**.
 
 > Dikembangkan dari sumber pengembang resmi **NEM (XEM)** NIS1: [GitHub NemProject](https://github.com/NemProject) • [Web Resmi nem.io](https://nem.io/) • [Dokumentasi Dev NEM](https://nemproject.github.io/nem-docs/)
-
-## Video Demo — Wallet HP & Wallet PC
-
-| 📱 Wallet HP (Android) | 💻 Wallet PC (Web / Desktop) |
-| :---: | :---: |
-| ![Preview Wallet HP](./public/assets/img_vault_bg.jpg)<br>[Putar / Upload Video Wallet HP (`docs/media/xemvault-hp-demo.mp4`)](./docs/media/xemvault-hp-demo.mp4) | ![Preview Wallet PC](./public/assets/img_xem_coin_bg.jpg)<br>[Putar / Upload Video Wallet PC (`docs/media/xemvault-pc-demo.mp4`)](./docs/media/xemvault-pc-demo.mp4) |
-
-> **Cara memunculkan pemutar video otomatis di atas README GitHub:**
-> 1. Buka `README.md` di GitHub → klik ikon **Edit (pensil)**.
-> 2. Seret & lepas (*drag-and-drop*) file video **`xemvault-hp-demo.mp4`** ke baris **Wallet HP** dan **`xemvault-pc-demo.mp4`** ke baris **Wallet PC**.
-> 3. GitHub akan membuat tautan `https://github.com/user-attachments/assets/...` yang otomatis menjadi **pemutar video langsung** di bagian paling atas halaman repositori.
 
 ---
 
@@ -28,20 +17,21 @@ Lihat panduan lengkap aman di **[`docs/GITHUB_DUAL_VERSION_GUIDE.md`](./docs/GIT
 
 ---
 
-## Fitur Versi PC (Web / Desktop) — v2.2.0
+## Fitur Versi PC (Web / Desktop) — v2.4.0
 
 - **Multi-Wallet Vault**: Buat wallet 12/24-kata BIP-39 tahan kuantum (dengan kuis cadangan), pulihkan dari mnemonic, impor QR NanoWallet / JSON / private key, buat keypair cepat, atau tambahkan alamat Watch-Only.
 - **Peringatan Simpan Offline**: Banner pengingat pencatatan kata pemulihan offline lengkap dengan panduan **Ide Simpan Aman** di Beranda & Manajemen Wallet.
 - **Kriptografi & Pasca-Kuantum**: Ed25519-Keccak derivasi & signing transaksi NIS1, validasi checksum RIPEMD-160/Base32, serta segel cadangan hibrida FIPS 203 **ML-KEM-1024** + FIPS 204 **ML-DSA-65** + **AES-256-GCM**.
 - **Penyimpanan Lokal Terenkripsi Penuh**: Seluruh isi penyimpanan (wallet, kontak, riwayat, API key bursa, pengaturan) dibungkus amplop terenkripsi **AES-256-GCM** dengan kunci utama **non-extractable di IndexedDB** serta opsi **Hapus Data** dengan konfirmasi aman di Pengaturan.
-- **Node & Sinkronisasi Live**: Pemindaian otomatis node NIS1 prioritas HTTPS/TLS, manajemen node kustom, dan penemuan node live dari nemscan.io.
+- **Node & Sinkronisasi Live Cepat**: Aktivasi progresif node NIS1 prioritas HTTPS/TLS, probe paralel, polling cepat & rekonsiliasi hash transaksi on-chain agar status konfirmasi selalu akurat, failover otomatis, dan penemuan node live dari nemscan.io.
 - **Transfer & Offline Signing**: Transfer XEM langsung, generator QR pembayaran, pemindaian gambar QR, dan penandatanganan transaksi offline (*air-gapped*).
-- **Ekosistem NEM**: Namespace, Mosaic, Multisig inspector, Apostille (`fe4e545901` + SHA-256), block explorer, dan catatan harvesting.
-- **Terminal Spot Trading 6 Bursa (v1.9.0+)**: **Poloniex**, **Gate.io**, **Coincheck**, **YoBit**, **Bitbns**, dan **Zaif** — tata letak 3 kolom ala bursa spot standar (**Grafik Candlestick/Garis/Kedalaman**, **Order Book & Transaksi Pasar** dengan filter beli/jual & rasio kedalaman, serta **Form Order Beli/Jual** berdampingan dengan tombol harga **Terbaik**), pencarian pair kustom, tab bawah (**Order Terbuka**, **Saldo Aset**, **Transaksi Pasar**, **IP Whitelist & API**), micro-cache publik & *request coalescing* anti-`HTTP 429`, serta perhitungan **Spread & Order Book seragam**.
+- **Ekosistem NEM**: Namespace, Mosaic, Multisig inspector, Apostille (`fe4e545901` + SHA-256), block explorer, dan catatan harvesting dengan sinkronisasi tahan gangguan per modul.
+- **Terminal Spot Trading 6 Bursa (Poloniex Spot UI v2.4.0)**: **Poloniex**, **Gate.io**, **Coincheck**, **YoBit**, **Bitbns**, dan **Zaif** — tampilan gelap modern bergaya **Poloniex Spot** lengkap dengan grafik MA 5/10/30 + Volume SMA, Buku Pesanan & Perdagangan Pasar dengan bar kedalaman, tiket order Beli/Jual dengan slider 0%–100%, tab bawah (**Order Terbuka**, **Saldo Aset**, **Transaksi Pasar**, **IP Whitelist & API**), micro-cache publik anti-`HTTP 429`, serta perhitungan **Spread & Order Book seragam**.
+- **Auto-Update Otomatis Langsung**: Pembaruan langsung satu klik tanpa perlu mengatur opsi manual tambahan.
 - **Hubungi Kami**: Menu pesan langsung ke pemilik dompet yang dapat diakses dari sidebar dan Pengaturan.
 - **Dukungan Terpusat**: Menu Traktir Kopi (sukarela) dipusatkan hanya di dalam halaman **Pengaturan**.
 - **Ukuran Layar Dompet & Bahasa**: Pilihan ukuran **seluruh layar dompet** (**Full**, **Sedang**, **Kecil**), tema Gelap/Terang/Sistem, 65+ bahasa (dukungan RTL), dan konversi kurs fiat live.
-- **Keamanan & Indikator Live**: Lencana keamanan aktif setiap pindah menu, kartu **Uji Keamanan Dompet (Live)**, kunci Password PBKDF2 / Pola 3×3, pelindung layar kabur otomatis, dan guard desktop *fail-closed*.
+- **Keamanan & Audit Live Poloniex**: Lencana keamanan aktif setiap pindah menu, kartu **Keamanan Trading Poloniex (Live)**, kunci **Password PBKDF2 / Pola 3×3**, pelindung layar kabur otomatis, dan guard desktop *fail-closed*.
 - **Laporan Keamanan Pra-Rilis**: Lihat **[`SECURITY_TEST_REPORT.md`](./SECURITY_TEST_REPORT.md)** (**27/27 tes lulus**, 0 temuan berbahaya).
 
 ## Menjalankan Secara Lokal (Versi PC / Web)

@@ -11,8 +11,6 @@ import {
   Smartphone,
   Terminal,
   FileText,
-  ToggleLeft,
-  ToggleRight,
   RotateCcw,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
@@ -40,8 +38,6 @@ function platformMeta(platform: AppUpdateAsset['platform']): {
 
 export const UpdateScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const {
-    preferences,
-    updatePrefs,
     updateInfo,
     isCheckingUpdate,
     updateError,
@@ -219,22 +215,34 @@ export const UpdateScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             >
               <Download className="w-4 h-4" />
               <span>
-                {hasUpdate ? 'Unduh Update' : 'Unduh Installer'} v{updateInfo?.latestVersion} (
+                {hasUpdate ? 'Update Sekarang' : 'Unduh Installer'} v{updateInfo?.latestVersion} (
                 {platformMeta(recommendedAsset.platform).label}
                 {recommendedAsset.sizeBytes > 0 ? ` • ${formatBytes(recommendedAsset.sizeBytes)}` : ''})
               </span>
             </a>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              disabled={reloadingWeb}
+              onClick={() => void handleReloadLatestWeb()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-nem-teal text-slate-950 text-xs font-bold hover:opacity-90 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCcw className={`w-4 h-4 ${reloadingWeb ? 'animate-spin' : ''}`} />
+              <span>{reloadingWeb ? 'Memperbarui…' : 'Update & Muat Ulang Sekarang'}</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            disabled={reloadingWeb}
-            onClick={() => void handleReloadLatestWeb()}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-vault-elevated border border-vault-border text-vault-text text-xs font-semibold hover:border-nem-teal/50 cursor-pointer disabled:opacity-50"
-          >
-            <RotateCcw className={`w-3.5 h-3.5 ${reloadingWeb ? 'animate-spin' : ''}`} />
-            <span>{reloadingWeb ? 'Memuat ulang…' : 'Muat Ulang Versi Web'}</span>
-          </button>
+          {recommendedAsset && (
+            <button
+              type="button"
+              disabled={reloadingWeb}
+              onClick={() => void handleReloadLatestWeb()}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-vault-elevated border border-vault-border text-vault-text text-xs font-semibold hover:border-nem-teal/50 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${reloadingWeb ? 'animate-spin' : ''}`} />
+              <span>{reloadingWeb ? 'Memuat ulang…' : 'Muat Ulang Versi Web'}</span>
+            </button>
+          )}
 
           {updateInfo?.releasePageUrl && updateInfo.releasePageUrl.startsWith('https://github.com/') && (
             <a
@@ -344,27 +352,12 @@ export const UpdateScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         </VaultCard>
       )}
 
-      {/* Auto-check Preference */}
-      <VaultCard>
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-vault-text">Periksa Update Otomatis</p>
-            <p className="text-xs text-vault-text-secondary mt-0.5">
-              Aktif secara bawaan — memeriksa rilis resmi otomatis saat aplikasi dibuka & setiap 30 menit tanpa perlu pengaturan tambahan.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => updatePrefs({ autoCheckUpdatesEnabled: !preferences.autoCheckUpdatesEnabled })}
-            className="text-nem-teal cursor-pointer shrink-0"
-            aria-label="Toggle periksa update otomatis"
-          >
-            {preferences.autoCheckUpdatesEnabled ? (
-              <ToggleRight className="w-8 h-8" />
-            ) : (
-              <ToggleLeft className="w-8 h-8 text-vault-text-tertiary" />
-            )}
-          </button>
+      <VaultCard className="border-nem-teal/25">
+        <div className="flex items-start gap-2.5 text-xs text-vault-text-secondary">
+          <CheckCircle2 className="w-4 h-4 text-nem-teal shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            Auto-update aktif otomatis saat aplikasi dibuka dan diperiksa berkala tanpa perlu pengaturan apa pun. Data wallet & kunci terenkripsi lokal Anda tidak akan terhapus saat memperbarui.
+          </p>
         </div>
       </VaultCard>
     </div>

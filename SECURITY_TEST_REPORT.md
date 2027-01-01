@@ -1,10 +1,10 @@
-# Laporan Uji Keamanan & Ketahanan Malware — XemVault v2.2.0
+# Laporan Uji Keamanan & Ketahanan Malware — XemVault v2.4.0
 
-> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v2.2.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
+> Dokumen ini berisi hasil pengujian keamanan menyeluruh pra-rilis untuk **XemVault v2.4.0** sebelum kode diterbitkan ke GitHub dan dibungkus menjadi aplikasi desktop.
 
 - **Tanggal Uji**: 1 Januari 2027
 - **Skrip Uji**: `npx tsx scripts/security-check.ts`
-- **Ringkasan Hasil**: **27/27 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 38 File Sumber** · **0 Pola Berbahaya di 37 File UI**
+- **Ringkasan Hasil**: **27/27 Lulus (0 Gagal)** · **0 Pola Malware/Injeksi di 39 File Sumber** · **0 Pola Berbahaya di 38 File UI**
 
 ---
 
@@ -35,7 +35,7 @@
 | `RATE-01` | Perlindungan Anti-429 | Micro-cache publik, *request coalescing*, pemisahan limit & cooldown otomatis | **PASS** | Cache=`true`, Coalesce=`true`, SplitLimit=`true`, RetryAfter=`true`, ClientDedup=`true`, Backoff=`true` |
 | `DESKTOP-01` | Hardening Server & Desktop | *Fail-closed* token desktop, handler JSON aman, anti-prototype pollution & timing-safe | **PASS** | FailClosed=`true`, JsonErr=`true`, ProtoGuard=`true`, PortBounds=`true`, TimingSafe=`true` |
 | `ENV-01` | Kebersihan Konfigurasi | Tanpa kebocoran variabel internal sebagai prompt rahasia pengguna | **PASS** | Tidak ada `.env.example` yang meminta secret internal |
-| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `2.2.0` |
+| `VER-01` | Konsistensi Rilis | Versi selaras di `package.json`, `APP_VERSION` & `server.ts` | **PASS** | Semua `2.4.0` |
 | `SSRF-02` | Ketahanan SSRF Lanjutan | Blokir bypass hex, desimal, oktal, IPv6, metadata & kredensial URL | **PASS** | **8/8 vektor bypass SSRF diblokir** |
 | `SRC-01` | Integritas Sumber & UI | Sumber `nemscan.io`, `HOST` adaptif aman, tautan resmi NEM HTTPS & kebersihan menu | **PASS** | `nemscan=true`, `fixedHost=true`, `officialLinks=true`, `legacyRemoved=true` |
 | `DNS-02` | Penguatan Mendalam | Koneksi outbound terkunci IP, `Permissions-Policy` ketat, batas QR & guard tautan | **PASS** | `pinnedHelper=true`, `pinnedCalls=4`, `noLegacyDnsGap=true`, `cameraPolicy=true`, `qrBounds=true`, `contactGuard=true` |
@@ -58,7 +58,15 @@
 - Paket diperiksa: **246 paket**
 - Hasil: **No vulnerabilities found (0 kerentanan diketahui)**
 
-## 4. Ringkasan Pembaruan Rilis v2.2.0
+## 4. Ringkasan Pembaruan Rilis v2.4.0
+
+- **Audit Keamanan Live & Trading Poloniex**: Pemeriksaan keamanan kini berjalan paralel lebih cepat dengan kartu **Keamanan Trading Poloniex (Live)** untuk menguji koneksi HTTPS, latensi, dan status enkripsi API key secara langsung.
+- **Node & Aktivitas On-Chain Lebih Responsif**: Seleksi node TLS kini aktif secara progresif dengan probe paralel dan failover otomatis; rekonsiliasi hash transaksi langsung ke node mencegah transaksi yang sudah terkonfirmasi tertahan di status "Menunggu Konfirmasi".
+- **Kunci Dompet Disederhanakan**: Menu kunci sidik jari/biometrik telah dihapus agar fokus pada **Password PBKDF2** dan **Pola 3×3**, sementara segel kriptografi pasca-kuantum tetap aktif penuh.
+- **Auto-Update Otomatis Langsung & Rilis v2.4.0**: Pembaruan berjalan langsung tanpa pengaturan tambahan, respons API rilis tetap aman (HTTP 200), dan versi disinkronkan di seluruh kode & dokumentasi (`v2.4.0`).
+- **Tampilan Trading Poloniex & Ekosistem NEM**: Antarmuka trading diperbarui bergaya Poloniex Spot (MA 5/10/30, Volume SMA, Buku Pesanan & slider order 0%–100%), serta modul Ekosistem NEM lebih tahan gangguan parsial dengan pencarian cepat dan status offline yang jelas.
+
+### Riwayat Rilis Sebelumnya (v2.2.0)
 
 - **Penguatan Keamanan Mendalam (`DNS-02`, 27/27 Lulus)**: Binding lokal khusus mode desktop (`127.0.0.1`), helper `pinnedHttpRequest` untuk mengunci alamat IP publik pada proxy node NIS1, penemuan peer P2P, webhook kontak, dan ping payout, kebijakan `Permissions-Policy: camera=(), microphone=(), geolocation=()`, batas ukuran/dimensi gambar QR (`10 MB` / `4096×4096`) disertai pembersihan memori `bitmap.close()`, serta penjagaan awalan HTTPS resmi pada tautan formulir kontak.
 - **Verifikasi Live Server v2.2.0**: Header keamanan aktif (`nosniff`, `no-referrer`, `camera=()`, `CSP`, tanpa `X-Powered-By`), `/api/market/prices` (`200`), `/api/nodes/discover` (`30/30` node TLS dari `https://nemscan.io/`), `/api/nis/proxy` live (`/chain/height` → `200 ok:true`), blokir SSRF loopback/metadata/IPv6/hex/oktal (`502`), path traversal (`400`), domain exchange & webhook asing (`403`), kredensial pada URL kontak (`403`), JSON rusak (`400`), `Sec-Fetch-Site: cross-site` (`403`), dan `Origin` asing (`403`).

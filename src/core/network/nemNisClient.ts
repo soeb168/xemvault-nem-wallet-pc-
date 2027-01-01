@@ -66,7 +66,12 @@ export const NemNisClient = {
     const cleanUrl = baseUrl.replace(/\/+$/, '');
     const isTls = cleanUrl.toLowerCase().startsWith('https://');
     try {
-      const hb = await nisProxy<{ code?: number; message?: string }>(cleanUrl, '/heartbeat');
+      const [hb, heightRes, infoRes] = await Promise.all([
+        nisProxy<{ code?: number; message?: string }>(cleanUrl, '/heartbeat'),
+        nisProxy<{ height?: number }>(cleanUrl, '/chain/height').catch(() => null),
+        nisProxy<{ metaData?: { version?: string }; identity?: { name?: string } }>(cleanUrl, '/node/info').catch(() => null),
+      ]);
+
       if (!hb.ok || !hb.data || hb.data.code !== 1) {
         return {
           url: cleanUrl,
@@ -79,11 +84,6 @@ export const NemNisClient = {
           isTls,
         };
       }
-
-      const [heightRes, infoRes] = await Promise.all([
-        nisProxy<{ height?: number }>(cleanUrl, '/chain/height').catch(() => null),
-        nisProxy<{ metaData?: { version?: string }; identity?: { name?: string } }>(cleanUrl, '/node/info').catch(() => null),
-      ]);
 
       return {
         url: cleanUrl,

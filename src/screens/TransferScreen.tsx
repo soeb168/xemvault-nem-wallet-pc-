@@ -16,13 +16,10 @@ import {
   Eye,
   EyeOff,
   ShieldCheck,
-  Fingerprint,
-  ExternalLink,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { WalletLockManager } from '../core/security/walletLockManager.ts';
-import { BiometricAuth } from '../core/security/biometricAuth.ts';
 import { generateQrDataUrl } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { PatternGrid } from '../components/WalletLockGate.tsx';
@@ -63,9 +60,6 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   const [authFailedAttempts, setAuthFailedAttempts] = useState(0);
   const [authLockedUntilMs, setAuthLockedUntilMs] = useState(0);
   const [authCooldownSec, setAuthCooldownSec] = useState(0);
-  const [authMethod, setAuthMethod] = useState<'SECRET' | 'BIOMETRIC'>('SECRET');
-  const [bioAvailable, setBioAvailable] = useState<boolean | null>(null);
-  const [bioRestricted, setBioRestricted] = useState(false);
 
   useEffect(() => {
     setTab(initialTab);
@@ -91,34 +85,16 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   const msgTooLong = msgBytes > 1024;
   const estFeeMicro = parsedMicro > 0 ? NemAddressValidator.calculateNis1FeeMicro(parsedMicro, message) : 50_000;
 
-  const hasBiometric = Boolean(v.preferences.lockBiometricEnabled && v.preferences.lockBiometricCredId);
   const hasSecretLock = Boolean(
     v.preferences.walletLockEnabled &&
       ((v.preferences.lockPatternHash && v.preferences.lockPatternSalt) ||
         (v.preferences.lockPasswordHash && v.preferences.lockPasswordSalt)),
   );
-  const hasOwnerLock = hasSecretLock || hasBiometric;
+  const hasOwnerLock = hasSecretLock;
   const isPatternLock =
     hasSecretLock &&
     (v.preferences.walletLockType === 'PATTERN' ||
       (!v.preferences.lockPasswordHash && Boolean(v.preferences.lockPatternHash)));
-  const isBiometricOnly = hasBiometric && !hasSecretLock;
-
-  useEffect(() => {
-    if (!authModalAction) return;
-    let active = true;
-    void BiometricAuth.getAvailability(hasBiometric ? 'get' : 'create').then((status) => {
-      if (!active) return;
-      setBioAvailable(status.available);
-      setBioRestricted(status.restrictedByFrame);
-      if (status.restrictedByFrame && hasSecretLock) {
-        setAuthMethod('SECRET');
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [authModalAction, hasBiometric, hasSecretLock]);
 
   // Live countdown when brute-force cooldown is active
   useEffect(() => {
@@ -144,7 +120,6 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
     setAuthPattern([]);
     setAuthShowPassword(false);
     setAuthError('');
-    setAuthMethod(hasBiometric ? 'BIOMETRIC' : 'SECRET');
   };
 
   const closeAuthModal = () => {
@@ -241,33 +216,7 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
     setAuthError('');
     setAuthChecking(true);
     try {
-      if (authMethod === 'BIOMETRIC') {
-        if (hasBiometric) {
-          const res = await BiometricAuth.verifyFingerprint(v.preferences.lockBiometricCredId);
-          if (!res.ok) {
-            if (res.restrictedByFrame) {
-              setBioRestricted(true);
-              setBioAvailable(false);
-            }
-            setAuthError(res.message);
-            return;
-          }
-          setAuthFailedAttempts(0);
-          setAuthLockedUntilMs(0);
-        } else {
-          const reg = await BiometricAuth.registerFingerprint('Pemilik XemVault');
-          if (!reg.ok || !reg.credentialIdBase64) {
-            if (reg.restrictedByFrame) {
-              setBioRestricted(true);
-              setBioAvailable(false);
-            }
-            setAuthError(reg.message);
-            return;
-          }
-          v.enableBiometricLock(reg.credentialIdBase64);
-          v.emitToast('Sidik jari pemilik berhasil didaftarkan & diverifikasi.');
-        }
-      } else if (hasSecretLock) {
+      if (hasSecretLock) {
         const ok = isPatternLock
           ? await WalletLockManager.verifySecret(
               WalletLockManager.encodePattern(authPattern),
@@ -312,7 +261,7 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
           setAuthError('Konfirmasi password pemilik tidak cocok.');
           return;
         }
-        const setupRes = await v.enablePasswordLock(authPassword, hasBiometric);
+        const setupRes = await v.enablePasswordLock(authPassword);
         if (!setupRes.ok) {
           setAuthError(setupRes.message);
           return;
@@ -502,17 +451,12 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
               {hasOwnerLock ? (
                 <>
                   Proteksi Pemilik aktif: setiap pengiriman wajib verifikasi{' '}
-                  <strong>
-                    {isBiometricOnly
-                      ? 'sidik jari pemilik'
-                      : `${isPatternLock ? 'pola pemilik 3×3' : 'password pemilik'}${hasBiometric ? ' atau sidik jari' : ''}`}
-                  </strong>{' '}
-                  sebelum transaksi disiarkan.
+                  <strong>{isPatternLock ? 'pola pemilik 3×3' : 'password pemilik'}</strong> sebelum transaksi disiarkan.
                 </>
               ) : (
                 <>
-                  Verifikasi pemilik belum diatur. Saat klik Kirim, Anda bisa memakai{' '}
-                  <strong>password pemilik</strong> (min. 6 karakter) atau <strong>sidik jari</strong> perangkat.
+                  Verifikasi pemilik belum diatur. Saat klik Kirim, Anda akan diminta membuat{' '}
+                  <strong>password pemilik</strong> (min. 6 karakter) terlebih dahulu.
                 </>
               )}
             </div>
@@ -822,15 +766,11 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
       <ModalSheet
         open={authModalAction !== null}
         title={
-          authMethod === 'BIOMETRIC'
-            ? hasBiometric
-              ? 'Konfirmasi Sidik Jari Pemilik'
-              : 'Daftarkan & Verifikasi Sidik Jari'
-            : hasSecretLock
-              ? isPatternLock
-                ? 'Konfirmasi Pola Pemilik'
-                : 'Konfirmasi Password Pemilik'
-              : 'Buat Password Pemilik'
+          hasSecretLock
+            ? isPatternLock
+              ? 'Konfirmasi Pola Pemilik'
+              : 'Konfirmasi Password Pemilik'
+            : 'Buat Password Pemilik'
         }
         subtitle={
           authModalAction === 'OFFLINE_SIGN'
@@ -881,100 +821,7 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
             );
           })()}
 
-          {/* Method Switcher: Sidik Jari vs Password / Pola */}
-          {!isBiometricOnly && (
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-vault-card border border-vault-border">
-              <button
-                type="button"
-                disabled={authChecking}
-                onClick={() => {
-                  setAuthMethod('SECRET');
-                  setAuthError('');
-                }}
-                className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  authMethod === 'SECRET' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary hover:text-vault-text'
-                }`}
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>{hasSecretLock ? (isPatternLock ? 'Pola 3×3' : 'Password') : 'Password'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={authChecking}
-                onClick={() => {
-                  setAuthMethod('BIOMETRIC');
-                  setAuthError('');
-                }}
-                className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  authMethod === 'BIOMETRIC' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary hover:text-vault-text'
-                }`}
-              >
-                <Fingerprint className="w-3.5 h-3.5" />
-                <span>Sidik Jari</span>
-              </button>
-            </div>
-          )}
-
-          {authMethod === 'BIOMETRIC' ? (
-            <div className="p-4 rounded-xl bg-vault-card border border-vault-border text-center space-y-2.5">
-              <div
-                className={`w-14 h-14 mx-auto rounded-2xl border flex items-center justify-center ${
-                  hasBiometric
-                    ? 'bg-nem-teal-dark/50 border-nem-teal/40 text-nem-teal'
-                    : bioAvailable === false
-                      ? 'bg-vault-error-bg border-vault-error/30 text-vault-error'
-                      : 'bg-nem-cyan-dark/40 border-nem-cyan/40 text-nem-cyan'
-                }`}
-              >
-                <Fingerprint className="w-7 h-7" />
-              </div>
-              <div className="text-xs font-semibold text-vault-text">
-                {bioRestricted
-                  ? 'Sensor sidik jari dibatasi bingkai preview'
-                  : hasBiometric
-                    ? 'Tempelkan sidik jari pemilik pada sensor perangkat'
-                    : bioAvailable === false
-                      ? 'Sensor sidik jari tidak tersedia di browser ini'
-                      : bioAvailable === null
-                        ? 'Memeriksa sensor sidik jari perangkat…'
-                        : 'Daftarkan sidik jari perangkat ini untuk verifikasi cepat'}
-              </div>
-              <p className="text-[11px] text-vault-text-tertiary leading-relaxed">
-                {bioRestricted
-                  ? 'Buka aplikasi di tab baru untuk menggunakan sensor sidik jari, atau gunakan password/pola sebagai cadangan.'
-                  : hasBiometric
-                    ? 'Menggunakan autentikasi biometrik perangkat (Touch ID / Windows Hello / Sidik Jari HP) via WebAuthn.'
-                    : bioAvailable === false
-                      ? 'Gunakan tab Password / Pola di atas sebagai verifikasi pemilik.'
-                      : 'Sekali daftar, sidik jari bisa dipakai untuk membuka dompet dan mengonfirmasi setiap pengiriman XEM.'}
-              </p>
-              {bioRestricted && (
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                  <a
-                    href={typeof window !== 'undefined' ? window.location.href : '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-[11px] font-semibold hover:opacity-90"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Buka di Tab Baru</span>
-                  </a>
-                  {!isBiometricOnly && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMethod('SECRET');
-                        setAuthError('');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-nem-teal text-slate-950 text-[11px] font-semibold cursor-pointer"
-                    >
-                      Pakai {isPatternLock ? 'Pola 3×3' : 'Password'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : isPatternLock ? (
+          {isPatternLock ? (
             <div className="space-y-2">
               <div className="text-xs text-center text-vault-text-secondary">
                 Masukkan urutan titik pola pemilik Anda untuk melanjutkan.
@@ -1035,13 +882,13 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
             </div>
           )}
 
-          {authCooldownSec > 0 && authMethod === 'SECRET' && (
+          {authCooldownSec > 0 && (
             <div className="p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
               Pengiriman dikunci sementara. Silakan coba lagi dalam {authCooldownSec} detik.
             </div>
           )}
 
-          {authError && (authMethod === 'BIOMETRIC' || authCooldownSec === 0) && (
+          {authError && authCooldownSec === 0 && (
             <div className="p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
               {authError}
             </div>
@@ -1060,40 +907,26 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
               type="submit"
               disabled={
                 authChecking ||
-                (authMethod === 'BIOMETRIC'
-                  ? bioRestricted || (!hasBiometric && bioAvailable === false)
-                  : authCooldownSec > 0 ||
-                    (isPatternLock
-                      ? authPattern.length < 4
-                      : hasSecretLock
-                        ? !authPassword
-                        : authPassword.length < 6 || !authConfirmPassword))
+                authCooldownSec > 0 ||
+                (isPatternLock
+                  ? authPattern.length < 4
+                  : hasSecretLock
+                    ? !authPassword
+                    : authPassword.length < 6 || !authConfirmPassword)
               }
               className="flex-1 py-2.5 rounded-xl bg-nem-teal text-slate-950 font-bold text-xs hover:opacity-90 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
             >
-              {authMethod === 'BIOMETRIC' ? (
-                <Fingerprint className="w-4 h-4" />
-              ) : (
-                <ShieldCheck className="w-4 h-4" />
-              )}
+              <ShieldCheck className="w-4 h-4" />
               <span>
                 {authChecking
-                  ? authMethod === 'BIOMETRIC'
-                    ? 'Memindai Sidik Jari…'
-                    : 'Memverifikasi…'
-                  : authMethod === 'BIOMETRIC'
-                    ? hasBiometric
-                      ? authModalAction === 'OFFLINE_SIGN'
-                        ? 'Pindai & Tandatangani'
-                        : 'Pindai Sidik Jari & Kirim'
-                      : 'Daftarkan Sidik Jari & Lanjut'
-                    : authModalAction === 'OFFLINE_SIGN'
-                      ? hasSecretLock
-                        ? 'Verifikasi & Tandatangani'
-                        : 'Simpan Password & Tandatangani'
-                      : hasSecretLock
-                        ? 'Verifikasi & Kirim XEM'
-                        : 'Simpan Password & Kirim XEM'}
+                  ? 'Memverifikasi…'
+                  : authModalAction === 'OFFLINE_SIGN'
+                    ? hasSecretLock
+                      ? 'Verifikasi & Tandatangani'
+                      : 'Simpan Password & Tandatangani'
+                    : hasSecretLock
+                      ? 'Verifikasi & Kirim XEM'
+                      : 'Simpan Password & Kirim XEM'}
               </span>
             </button>
           </div>

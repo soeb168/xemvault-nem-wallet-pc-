@@ -91,6 +91,8 @@ export async function checkLatestGithubRelease(
     html_url?: string;
     cached?: boolean;
     stale?: boolean;
+    noReleaseYet?: boolean;
+    upToDate?: boolean;
     assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
     error?: string;
   };
@@ -151,6 +153,8 @@ export async function checkLatestGithubRelease(
     primaryAsset.recommended = true;
   }
   const checksumAsset = parsedAssets.find((a) => a.platform === 'CHECKSUM');
+  const noReleaseYet = Boolean(json.noReleaseYet);
+  const hasUpdate = noReleaseYet ? false : isNewerVersion(json.tag_name, currentVersion);
 
   return {
     currentVersion: normalizeVersion(currentVersion),
@@ -164,7 +168,9 @@ export async function checkLatestGithubRelease(
     assets: parsedAssets,
     cached: Boolean(json.cached),
     stale: Boolean(json.stale),
-    hasUpdate: isNewerVersion(json.tag_name, currentVersion),
+    noReleaseYet,
+    upToDate: Boolean(json.upToDate) || !hasUpdate,
+    hasUpdate,
     checkedAtMs: Date.now(),
   };
 }

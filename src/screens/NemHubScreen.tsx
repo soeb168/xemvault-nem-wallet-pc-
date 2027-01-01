@@ -167,19 +167,29 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
     if (!nodeUrl || !v.activeWallet) return;
     setBusy(true);
     try {
-      const [ns, mos, full, unc] = await Promise.all([
+      const [nsRes, mosRes, fullRes, uncRes] = await Promise.allSettled([
         NemNisClient.getAccountNamespaces(nodeUrl, v.activeWallet.address),
         NemNisClient.getOwnedMosaics(nodeUrl, v.activeWallet.address),
-        NemNisClient.getAccount(nodeUrl, v.activeWallet.address).catch(() => null),
+        NemNisClient.getAccount(nodeUrl, v.activeWallet.address),
         NemNisClient.getUnconfirmedTransactions(nodeUrl, v.activeWallet.address),
       ]);
-      setOwnedNs(ns);
-      setOwnedMosaics(mos);
-      setMsAccount(full);
-      setUnconfirmed(unc);
-      setStatus('Data ekosistem disinkronkan dari node aktif.');
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Gagal menyinkronkan data ekosistem dari node aktif.');
+      let failed = 0;
+      if (nsRes.status === 'fulfilled') setOwnedNs(nsRes.value);
+      else failed += 1;
+      if (mosRes.status === 'fulfilled') setOwnedMosaics(mosRes.value);
+      else failed += 1;
+      if (fullRes.status === 'fulfilled') setMsAccount(fullRes.value);
+      else failed += 1;
+      if (uncRes.status === 'fulfilled') setUnconfirmed(uncRes.value);
+      else failed += 1;
+
+      if (failed === 4) {
+        setStatus('Node aktif belum merespons data ekosistem. Coba sambungkan ulang node.');
+      } else if (failed > 0) {
+        setStatus(`Sebagian data ekosistem berhasil dimuat (${4 - failed}/4 modul aktif).`);
+      } else {
+        setStatus('Data ekosistem disinkronkan dari node aktif.');
+      }
     } finally {
       setBusy(false);
     }
@@ -379,45 +389,90 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
         ))}
       </div>
 
+      {mod !== 'apostille' && (!nodeUrl || !v.activeNode?.online) && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-vault-error-bg/80 border border-vault-error/35 flex flex-wrap items-center justify-between gap-2 text-xs text-vault-error">
+          <div className="flex items-center gap-2">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>
+              {!v.isBrowserOnline
+                ? 'Perangkat sedang offline. Fitur live membutuhkan koneksi internet.'
+                : 'Node NIS1 belum terhubung. Hubungkan ulang agar pencarian & data ekosistem responsif.'}
+            </span>
+          </div>
+          {v.isBrowserOnline && (
+            <button
+              type="button"
+              onClick={() => void v.scanNodesAndSync(true)}
+              className="px-2.5 py-1 rounded-lg bg-vault-bg border border-vault-error/40 text-vault-text font-semibold text-[11px] cursor-pointer"
+            >
+              Hubungkan Ulang
+            </button>
+          )}
+        </div>
+      )}
+
       {status && <div className="px-3.5 py-2.5 rounded-xl bg-nem-cyan-dark/60 border border-nem-cyan/30 text-xs text-nem-cyan">{status}</div>}
 
-      {mod === 'namespace' && (
+      {mod === 'namespace' && (() => {
+        const handleLookupNamespace = async (raw: string) => {
+          const q = raw.trim().toLowerCase();
+          if (!nodeUrl || !q) return;
+          setNsQuery(q);
+          setStatus('');
+          setNsSearched(q);
+          if (q === 'nem') {
+            setNsResult({ fqn: 'nem', owner: 'Namespace sistem bawaan NEM NIS1 (tercadang)', height: 1 });
+            return;
+          }
+          setBusy(true);
+          setNsResult(undefined);
+          try {
+            const res = await NemNisClient.lookupNamespace(nodeUrl, q);
+            setNsResult(res);
+          } catch (err) {
+            setStatus(err instanceof Error ? err.message : 'Gagal memeriksa namespace');
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        return (
         <VaultCard className="space-y-3">
           <div className="text-sm font-bold text-vault-text">Cek Ketersediaan Namespace</div>
-          <div className="flex gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleLookupNamespace(nsQuery);
+            }}
+            className="flex gap-2"
+          >
             <input
               value={nsQuery}
               onChange={(e) => setNsQuery(e.target.value)}
-              placeholder="Contoh: x atau nama.anda"
-              className="flex-1 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text"
+              placeholder="Contoh: nem atau nama.anda"
+              className="flex-1 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
             />
             <button
-              type="button"
+              type="submit"
               disabled={busy || !nodeUrl || !nsQuery.trim()}
-              onClick={async () => {
-                const q = nsQuery.trim().toLowerCase();
-                if (!nodeUrl || !q) return;
-                setStatus('');
-                setNsSearched(q);
-                if (q === 'nem') {
-                  setNsResult({ fqn: 'nem', owner: 'Namespace sistem bawaan NEM NIS1 (tercadang)', height: 1 });
-                  return;
-                }
-                setBusy(true);
-                setNsResult(undefined);
-                try {
-                  const res = await NemNisClient.lookupNamespace(nodeUrl, q);
-                  setNsResult(res);
-                } catch (err) {
-                  setStatus(err instanceof Error ? err.message : 'Gagal memeriksa namespace');
-                } finally {
-                  setBusy(false);
-                }
-              }}
               className="px-4 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
             >
               {busy ? 'Mengecek…' : 'Cek'}
             </button>
+          </form>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-vault-text-tertiary">Coba cepat:</span>
+            {['nem', 'nem.xem', 'xem'].map((ex) => (
+              <button
+                key={ex}
+                type="button"
+                disabled={busy || !nodeUrl}
+                onClick={() => void handleLookupNamespace(ex)}
+                className="px-2 py-0.5 rounded-lg bg-vault-surface border border-vault-border hover:border-nem-teal/50 text-vault-text-secondary hover:text-nem-teal font-mono cursor-pointer disabled:opacity-50"
+              >
+                {ex}
+              </button>
+            ))}
           </div>
           {nsResult !== undefined && (
             <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs">
@@ -449,50 +504,74 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
             )}
           </div>
         </VaultCard>
-      )}
+        );
+      })()}
 
-      {mod === 'mosaic' && (
+      {mod === 'mosaic' && (() => {
+        const handleLookupMosaic = async (rawNs: string, rawName: string) => {
+          const ns = rawNs.trim().toLowerCase();
+          const nm = rawName.trim().toLowerCase();
+          if (!nodeUrl || !ns || !nm) return;
+          setMosNs(ns);
+          setMosName(nm);
+          setBusy(true);
+          setStatus('');
+          setMosSupply(null);
+          try {
+            const res = await NemNisClient.getMosaicSupply(nodeUrl, ns, nm);
+            setMosSearchedLabel(`${res.mosaicId?.namespaceId || ns}:${res.mosaicId?.name || nm}`);
+            setMosSupply(res.supply);
+          } catch (err) {
+            setMosSupply(null);
+            setStatus(err instanceof Error ? err.message : 'Mosaic tidak ditemukan');
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        return (
         <VaultCard className="space-y-3">
           <div className="text-sm font-bold text-vault-text">Cek Supply Mosaic</div>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={mosNs}
-              onChange={(e) => setMosNs(e.target.value)}
-              placeholder="Namespace (nem)"
-              className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text"
-            />
-            <input
-              value={mosName}
-              onChange={(e) => setMosName(e.target.value)}
-              placeholder="Nama (xem)"
-              className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text"
-            />
-          </div>
-          <button
-            type="button"
-            disabled={busy || !nodeUrl || !mosNs.trim() || !mosName.trim()}
-            onClick={async () => {
-              if (!nodeUrl || !mosNs.trim() || !mosName.trim()) return;
-              const ns = mosNs.trim().toLowerCase();
-              const nm = mosName.trim().toLowerCase();
-              setBusy(true);
-              setStatus('');
-              setMosSupply(null);
-              try {
-                const res = await NemNisClient.getMosaicSupply(nodeUrl, ns, nm);
-                setMosSearchedLabel(`${res.mosaicId?.namespaceId || ns}:${res.mosaicId?.name || nm}`);
-                setMosSupply(res.supply);
-              } catch (err) {
-                setMosSupply(null);
-                setStatus(err instanceof Error ? err.message : 'Mosaic tidak ditemukan');
-              } finally {
-                setBusy(false);
-              }
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleLookupMosaic(mosNs, mosName);
             }}
-            className="w-full py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+            className="space-y-2"
           >
-            {busy ? 'Memuat Supply…' : 'Lihat Total Supply'}
-          </button>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={mosNs}
+                onChange={(e) => setMosNs(e.target.value)}
+                placeholder="Namespace (nem)"
+                className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+              <input
+                value={mosName}
+                onChange={(e) => setMosName(e.target.value)}
+                placeholder="Nama (xem)"
+                className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy || !nodeUrl || !mosNs.trim() || !mosName.trim()}
+              className="w-full py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'Memuat Supply…' : 'Lihat Total Supply'}
+            </button>
+          </form>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-vault-text-tertiary">Contoh cepat:</span>
+            <button
+              type="button"
+              disabled={busy || !nodeUrl}
+              onClick={() => void handleLookupMosaic('nem', 'xem')}
+              className="px-2 py-0.5 rounded-lg bg-vault-surface border border-vault-border hover:border-nem-teal/50 text-vault-text-secondary hover:text-nem-teal font-mono cursor-pointer disabled:opacity-50"
+            >
+              nem:xem
+            </button>
+          </div>
           {mosSupply !== null && (
             <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-nem-teal">
               Supply {mosSearchedLabel} = {mosSupply.toLocaleString()}
@@ -514,48 +593,78 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
             )}
           </div>
         </VaultCard>
-      )}
+        );
+      })()}
 
-      {mod === 'multisig' && (
+      {mod === 'multisig' && (() => {
+        const handleInspectMultisig = async (rawAddr: string) => {
+          const target = NemAddressValidator.normalizeAddress(rawAddr || v.activeWallet?.address || '');
+          if (!nodeUrl || !NemAddressValidator.isValidAddress(target)) {
+            setStatus('Alamat NEM tidak valid');
+            return;
+          }
+          setBusy(true);
+          setStatus('');
+          try {
+            const [accRes, uncRes] = await Promise.allSettled([
+              NemNisClient.getAccount(nodeUrl, target),
+              NemNisClient.getUnconfirmedTransactions(nodeUrl, target),
+            ]);
+            if (accRes.status === 'fulfilled') {
+              setMsAccount(accRes.value);
+            } else {
+              throw accRes.reason;
+            }
+            if (uncRes.status === 'fulfilled') {
+              setUnconfirmed(uncRes.value);
+            }
+            setStatus(`Data multisig akun ${NemAddressValidator.formatAddress(target).slice(0, 13)}… dimuat.`);
+          } catch (err) {
+            setStatus(err instanceof Error ? err.message : 'Gagal memeriksa akun multisig');
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        return (
         <VaultCard className="space-y-3">
           <div className="text-sm font-bold text-vault-text">Inspektor Kontrak Multisig</div>
-          <div className="flex gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleInspectMultisig(msAddr);
+            }}
+            className="flex gap-2"
+          >
             <input
               value={msAddr}
               onChange={(e) => setMsAddr(e.target.value)}
               placeholder="Alamat akun NEM (opsional, default wallet aktif)"
-              className="flex-1 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-vault-text"
+              className="flex-1 px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
             />
             <button
-              type="button"
+              type="submit"
               disabled={busy || !nodeUrl}
-              onClick={async () => {
-                const target = NemAddressValidator.normalizeAddress(msAddr || v.activeWallet?.address || '');
-                if (!nodeUrl || !NemAddressValidator.isValidAddress(target)) {
-                  setStatus('Alamat NEM tidak valid');
-                  return;
-                }
-                setBusy(true);
-                setStatus('');
-                try {
-                  const [acc, unc] = await Promise.all([
-                    NemNisClient.getAccount(nodeUrl, target),
-                    NemNisClient.getUnconfirmedTransactions(nodeUrl, target),
-                  ]);
-                  setMsAccount(acc);
-                  setUnconfirmed(unc);
-                  setStatus(`Data multisig akun ${NemAddressValidator.formatAddress(target).slice(0, 13)}… dimuat.`);
-                } catch (err) {
-                  setStatus(err instanceof Error ? err.message : 'Gagal memeriksa akun multisig');
-                } finally {
-                  setBusy(false);
-                }
-              }}
               className="px-4 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
             >
               {busy ? 'Memeriksa…' : 'Periksa'}
             </button>
-          </div>
+          </form>
+          {v.activeWallet && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                disabled={busy || !nodeUrl}
+                onClick={() => {
+                  setMsAddr(v.activeWallet!.address);
+                  void handleInspectMultisig(v.activeWallet!.address);
+                }}
+                className="px-2 py-0.5 rounded-lg bg-vault-surface border border-vault-border hover:border-nem-teal/50 text-vault-text-secondary hover:text-nem-teal font-medium cursor-pointer disabled:opacity-50"
+              >
+                Gunakan Wallet Aktif
+              </button>
+            </div>
+          )}
           {msAccount?.account ? (
             <div className="p-3 rounded-xl bg-vault-surface border border-vault-border text-xs space-y-1.5">
               <div className="font-mono text-vault-text break-all">{msAccount.account.address}</div>
@@ -581,7 +690,8 @@ export const NemHubScreen: React.FC<{ onOpenPayout: () => void }> = ({ onOpenPay
             </div>
           )}
         </VaultCard>
-      )}
+        );
+      })()}
 
       {mod === 'apostille' && (
         <VaultCard className="space-y-3">

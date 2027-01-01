@@ -135,8 +135,21 @@ function parsePersistedJson(rawJson: string): PersistedState {
   const existingUrls = new Set(existingNodes.map((n) => n.url));
   const mergedSeeds = buildSeedNodes().filter((s) => !existingUrls.has(s.url));
   const nodes = existingNodes.length ? [...existingNodes, ...mergedSeeds] : buildSeedNodes();
+  const mergedPrefs: VaultPreferences = { ...DEFAULT_PREFS, ...(parsed.preferences || {}) };
+  // Migrate any legacy BIOMETRIC lock preference cleanly to Password/Pattern/None
+  const rawLockType = (mergedPrefs as unknown as { walletLockType?: string }).walletLockType;
+  if (rawLockType === 'BIOMETRIC') {
+    const hasPw = Boolean(mergedPrefs.lockPasswordHash && mergedPrefs.lockPasswordSalt);
+    const hasPat = Boolean(mergedPrefs.lockPatternHash && mergedPrefs.lockPatternSalt);
+    mergedPrefs.walletLockType = hasPw ? 'PASSWORD' : hasPat ? 'PATTERN' : 'NONE';
+    mergedPrefs.walletLockEnabled = hasPw || hasPat;
+  }
+  mergedPrefs.lockBiometricEnabled = false;
+  mergedPrefs.lockBiometricCredId = '';
+  mergedPrefs.autoCheckUpdatesEnabled = true;
+
   return {
-    preferences: { ...DEFAULT_PREFS, ...(parsed.preferences || {}) },
+    preferences: mergedPrefs,
     nodes,
     wallets: parsed.wallets || [],
     transactions: parsed.transactions || [],
@@ -275,10 +288,8 @@ interface VaultContextValue {
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (code: string) => void;
   setFiatCurrency: (code: string) => void;
-  enablePasswordLock: (password: string, bio: boolean) => Promise<{ ok: boolean; message: string }>;
-  enablePatternLock: (dots: number[], bio: boolean) => Promise<{ ok: boolean; message: string }>;
-  enableBiometricLock: (credIdBase64: string) => void;
-  disableBiometricLock: () => void;
+  enablePasswordLock: (password: string) => Promise<{ ok: boolean; message: string }>;
+  enablePatternLock: (dots: number[]) => Promise<{ ok: boolean; message: string }>;
   disableWalletLock: () => void;
   checkForAppUpdate: (silent?: boolean, forceRefresh?: boolean) => Promise<void>;
 }
@@ -512,7 +523,17 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [emitToast],
   );
 
-  const syncWalletFromNode = useCallback(async (nodeUrl: string, wallet: WalletAccountEntity) => {
+  const syncWalletFromNode = useCallback(async (nodeUrl: string, wallet: WalletAccountEntity, _allowFailover = true) => {
+    const normHash = (h?: string) => (h || '').trim().toLowerCase();
+    const isRealTxHash = (h?: string) => /^[0-9a-f]{64}$/i.test((h || '').trim());
+    const matchesTxFingerprint = (a: TransactionEntity, b: TransactionEntity) => {
+      if (a.amountMicro !== b.amountMicro) return false;
+      if (a.senderAddress && b.senderAddress && a.senderAddress !== b.senderAddress) return false;
+      if (a.recipientAddress && b.recipientAddress && a.recipientAddress !== b.recipientAddress) return false;
+      if (!a.recipientAddress || !b.recipientAddress) return false;
+      return Math.abs((a.nemTimestamp || 0) - (b.nemTimestamp || 0)) <= 120;
+    };
+
     try {
       const [accRes, txList, unconfirmedList, harvList] = await Promise.all([
         NemNisClient.getAccount(nodeUrl, wallet.address),
@@ -560,7 +581,9 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : inner.message?.payload
               ? '(pesan terenkripsi)'
               : '';
-        const fallbackHash = pair.meta?.hash?.data || `${tx.timeStamp ?? Date.now()}-${senderAddr.slice(0, 6)}-${inner.amount ?? 0}`;
+        const fallbackHash = normHash(pair.meta?.hash?.data) || `${tx.timeStamp ?? Date.now()}-${senderAddr.slice(0, 6)}-${inner.amount ?? 0}`;
+        const hasConfirmedHeight = Boolean(pair.meta?.height && pair.meta.height > 0);
+        const resolvedStatus: TransactionStatus = hasConfirmedHeight ? 'CONFIRMED' : status;
         return {
           txHash: fallbackHash,
           walletAddress: wallet.address,
@@ -569,15 +592,20 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           amountMicro: inner.amount ?? 0,
           feeMicro: tx.fee ?? inner.fee ?? 0,
           message: msgRaw,
-          blockHeight: status === 'CONFIRMED' ? (pair.meta?.height ?? 0) : 0,
+          blockHeight: resolvedStatus === 'CONFIRMED' ? (pair.meta?.height ?? 0) : 0,
           nemTimestamp: tx.timeStamp ?? 0,
           senderAddress: senderAddr,
           recipientAddress: recipientAddr,
           signerPublicKey: senderPub,
           txType: tx.type ?? 257,
           deadline: tx.deadline ?? 0,
-          status,
-          statusNote,
+          status: resolvedStatus,
+          statusNote:
+            resolvedStatus === 'CONFIRMED'
+              ? pair.meta?.height
+                ? `Terkonfirmasi Blok #${pair.meta.height}`
+                : 'Terkonfirmasi on-chain'
+              : statusNote,
         };
       };
 
@@ -585,15 +613,52 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         .map((pair) => mapPair(pair, 'CONFIRMED', pair.meta?.height ? `Terkonfirmasi Blok #${pair.meta.height}` : 'Terkonfirmasi on-chain'))
         .filter((x): x is TransactionEntity => Boolean(x));
 
-      const confirmedHashSet = new Set(confirmedTxs.map((t) => t.txHash));
+      const confirmedHashSet = new Set(confirmedTxs.map((t) => normHash(t.txHash)));
+
+      // Directly verify any locally PENDING/SENDING real hashes against /transaction/get
+      // so transactions already confirmed on-chain never stay stuck as "Menunggu Konfirmasi"
+      const prevWalletTxs = stateRef.current.transactions.filter((t) => t.walletAddress === wallet.address);
+      const localPendingCandidates = prevWalletTxs.filter(
+        (t) =>
+          (t.status === 'PENDING' || t.status === 'SENDING') &&
+          isRealTxHash(t.txHash) &&
+          !confirmedHashSet.has(normHash(t.txHash)),
+      );
+
+      if (localPendingCandidates.length > 0) {
+        const directResults = await Promise.all(
+          localPendingCandidates.slice(0, 6).map(async (p) => {
+            try {
+              const pair = await NemNisClient.getTransactionByHash(nodeUrl, p.txHash);
+              if (pair?.meta?.height && pair.meta.height > 0 && pair.transaction) {
+                return mapPair(pair, 'CONFIRMED', `Terkonfirmasi Blok #${pair.meta.height}`);
+              }
+            } catch {
+              // ignore if not found on this node yet
+            }
+            return null;
+          }),
+        );
+        for (const resolved of directResults) {
+          if (resolved && !confirmedHashSet.has(normHash(resolved.txHash))) {
+            confirmedTxs.unshift(resolved);
+            confirmedHashSet.add(normHash(resolved.txHash));
+          }
+        }
+      }
 
       const unconfirmedTxs: TransactionEntity[] = unconfirmedList
         .map((pair) => mapPair(pair, 'PENDING', 'Di mempool · Menunggu konfirmasi blok'))
-        .filter((x): x is TransactionEntity => Boolean(x) && !confirmedHashSet.has(x!.txHash));
+        .filter(
+          (x): x is TransactionEntity =>
+            Boolean(x) &&
+            !confirmedHashSet.has(normHash(x!.txHash)) &&
+            !confirmedTxs.some((c) => matchesTxFingerprint(c, x!)),
+        );
 
       const nodeAllHashes = new Set<string>([
-        ...confirmedTxs.map((t) => t.txHash),
-        ...unconfirmedTxs.map((t) => t.txHash),
+        ...confirmedTxs.map((t) => normHash(t.txHash)),
+        ...unconfirmedTxs.map((t) => normHash(t.txHash)),
       ]);
 
       const mappedHarvests: HarvestRecordEntity[] = harvList.map((h) => ({
@@ -606,10 +671,11 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         syncedFromNodeUrl: nodeUrl,
       }));
 
-      // Check if any locally pending transaction just became confirmed on-chain
-      const prevWalletTxs = stateRef.current.transactions.filter((t) => t.walletAddress === wallet.address);
+      // Check if any locally pending transaction just became confirmed on-chain (by hash or fingerprint)
       const justConfirmed = prevWalletTxs.filter(
-        (t) => (t.status === 'PENDING' || t.status === 'SENDING') && confirmedHashSet.has(t.txHash),
+        (t) =>
+          (t.status === 'PENDING' || t.status === 'SENDING') &&
+          (confirmedHashSet.has(normHash(t.txHash)) || confirmedTxs.some((c) => matchesTxFingerprint(c, t))),
       );
 
       // Detect genuinely new incoming/outgoing transactions for sound & toast alerts
@@ -620,22 +686,25 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const newlyOut: TransactionEntity[] = [];
 
       for (const tx of confirmedTxs) {
-        if (!nextSeen.has(tx.txHash)) {
+        const key = normHash(tx.txHash);
+        if (!nextSeen.has(key)) {
           if (!isFirstSyncForWallet) {
             if (tx.direction === 'IN') newlyIn.push(tx);
             else if (tx.direction === 'OUT') newlyOut.push(tx);
           }
-          nextSeen.add(tx.txHash);
+          nextSeen.add(key);
         }
       }
       seenTxHashesRef.current.set(wallet.address, nextSeen);
 
       if (justConfirmed.length > 0 && stateRef.current.preferences.txNotificationsEnabled) {
-        const first = confirmedTxs.find((t) => t.txHash === justConfirmed[0].txHash);
+        const first =
+          confirmedTxs.find((t) => normHash(t.txHash) === normHash(justConfirmed[0].txHash)) ||
+          confirmedTxs.find((t) => matchesTxFingerprint(t, justConfirmed[0]));
         emitToast(
           first?.blockHeight
-            ? `Transaksi terkirim terkonfirmasi di Blok #${first.blockHeight}!`
-            : 'Transaksi terkirim telah terkonfirmasi on-chain!',
+            ? `Transaksi terkonfirmasi di Blok #${first.blockHeight}!`
+            : 'Transaksi telah terkonfirmasi on-chain!',
         );
       } else if (!isFirstSyncForWallet && (newlyIn.length > 0 || newlyOut.length > 0)) {
         const prefs = stateRef.current.preferences;
@@ -653,18 +722,26 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const nowMs = Date.now();
-      const MAX_LOCAL_PENDING_AGE_MS = 24 * 60 * 60 * 1000;
+      // Keep unmatched local PENDING for max 2 hours (and never if already matched by hash, height, or fingerprint)
+      const MAX_LOCAL_PENDING_AGE_MS = 2 * 60 * 60 * 1000;
+      const MAX_LOCAL_SENDING_AGE_MS = 2 * 60 * 1000;
 
       setState((prev) => {
         const otherTxs = prev.transactions.filter((t) => t.walletAddress !== wallet.address);
         const existingLocalTxs = prev.transactions.filter((t) => t.walletAddress === wallet.address);
-        // Keep in-flight SENDING, recent local PENDING not yet reported by node, and up to 10 recent FAILED logs
-        const preservedPending = existingLocalTxs.filter(
-          (t) =>
-            (t.status === 'SENDING' ||
-              (t.status === 'PENDING' && nowMs - (t.createdAtMs ?? nowMs) < MAX_LOCAL_PENDING_AGE_MS)) &&
-            !nodeAllHashes.has(t.txHash),
-        );
+
+        const preservedPending = existingLocalTxs.filter((t) => {
+          if (t.status !== 'SENDING' && t.status !== 'PENDING') return false;
+          if (t.blockHeight > 0) return false;
+          const age = nowMs - (t.createdAtMs ?? nowMs);
+          if (t.status === 'SENDING' && age >= MAX_LOCAL_SENDING_AGE_MS) return false;
+          if (t.status === 'PENDING' && age >= MAX_LOCAL_PENDING_AGE_MS) return false;
+          if (nodeAllHashes.has(normHash(t.txHash))) return false;
+          if (confirmedTxs.some((c) => matchesTxFingerprint(c, t))) return false;
+          if (unconfirmedTxs.some((u) => matchesTxFingerprint(u, t))) return false;
+          return true;
+        });
+
         const preservedFailed = existingLocalTxs
           .filter((t) => t.status === 'FAILED')
           .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0))
@@ -679,7 +756,14 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       });
     } catch {
-      // swallow per-wallet sync failure gracefully
+      if (_allowFailover) {
+        const backupNode = stateRef.current.nodes
+          .filter((n) => n.network === wallet.network && n.online && n.url !== nodeUrl)
+          .sort((a, b) => a.latencyMs - b.latencyMs)[0];
+        if (backupNode) {
+          await syncWalletFromNode(backupNode.url, wallet, false);
+        }
+      }
     }
   }, [emitToast]);
 
@@ -690,7 +774,44 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const targets = current.nodes.filter((n) => n.network === targetNet);
       if (!silent) setSyncStatus({ kind: 'scanning', label: 'Memindai node NIS1 & sinkronisasi blok…' });
 
-      const probeResults = await Promise.all(targets.map((n) => NemNisClient.probeNode(n.url)));
+      let firstOnlinePromoted = false;
+      const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
+
+      // Progressively activate the fastest responding online TLS node immediately without waiting for slow timeouts
+      const probeResults = await Promise.all(
+        targets.map(async (n) => {
+          const r = await NemNisClient.probeNode(n.url);
+          if (r.online && !firstOnlinePromoted) {
+            firstOnlinePromoted = true;
+            const hitTime = Date.now();
+            setState((prev) => ({
+              ...prev,
+              nodes: prev.nodes.map((node) =>
+                node.url === r.url
+                  ? {
+                      ...node,
+                      online: true,
+                      latencyMs: r.latencyMs,
+                      blockHeight: r.blockHeight,
+                      nodeVersion: r.nodeVersion,
+                      lastCheckedMs: hitTime,
+                      statusMessage: r.statusMessage,
+                      isTls: r.isTls,
+                    }
+                  : node,
+              ),
+              preferences: prev.preferences.autoNodeEnabled
+                ? { ...prev.preferences, activeNodeUrl: r.url }
+                : prev.preferences,
+            }));
+            setSyncStatus({ kind: 'synced', message: `Terhubung · ${r.latencyMs}ms` });
+            if (wallet && current.preferences.autoNodeEnabled) {
+              void syncWalletFromNode(r.url, wallet, false);
+            }
+          }
+          return r;
+        }),
+      );
       const now = Date.now();
       const mapByUrl = new Map(probeResults.map((r) => [r.url, r]));
 
@@ -787,7 +908,6 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       });
 
-      const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
       if (wallet && onlineOnes.length > 0) {
         await syncWalletFromNode(chosenUrl, wallet);
       }
@@ -1728,7 +1848,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [updatePrefs]);
   const setFiatCurrency = useCallback((code: string) => updatePrefs({ fiatCurrencyCode: code.toUpperCase() }), [updatePrefs]);
 
-  const enablePasswordLock = useCallback(async (password: string, bio: boolean) => {
+  const enablePasswordLock = useCallback(async (password: string) => {
     try {
       WalletLockManager.validatePasswordStrength(password);
       const hashed = await WalletLockManager.hashSecret(password);
@@ -1737,7 +1857,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         walletLockType: 'PASSWORD',
         lockPasswordHash: hashed.hashBase64,
         lockPasswordSalt: hashed.saltBase64,
-        lockBiometricEnabled: bio,
+        lockBiometricEnabled: false,
+        lockBiometricCredId: '',
       });
       return { ok: true, message: 'Kunci Password aktif (PBKDF2-HMAC-SHA256 100k iterasi)' };
     } catch (err) {
@@ -1745,7 +1866,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [updatePrefs]);
 
-  const enablePatternLock = useCallback(async (dots: number[], bio: boolean) => {
+  const enablePatternLock = useCallback(async (dots: number[]) => {
     try {
       const encoded = WalletLockManager.validatePattern(dots);
       const hashed = await WalletLockManager.hashSecret(encoded);
@@ -1754,53 +1875,14 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         walletLockType: 'PATTERN',
         lockPatternHash: hashed.hashBase64,
         lockPatternSalt: hashed.saltBase64,
-        lockBiometricEnabled: bio,
+        lockBiometricEnabled: false,
+        lockBiometricCredId: '',
       });
       return { ok: true, message: 'Kunci Pola 3×3 aktif!' };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengaktifkan pola' };
     }
   }, [updatePrefs]);
-
-  const enableBiometricLock = useCallback(
-    (credIdBase64: string) => {
-      const cur = stateRef.current.preferences;
-      const keepBackupType =
-        cur.walletLockType === 'PASSWORD' && cur.lockPasswordHash
-          ? 'PASSWORD'
-          : cur.walletLockType === 'PATTERN' && cur.lockPatternHash
-            ? 'PATTERN'
-            : 'BIOMETRIC';
-      updatePrefs({
-        walletLockEnabled: true,
-        walletLockType: keepBackupType,
-        lockBiometricEnabled: true,
-        lockBiometricCredId: credIdBase64,
-      });
-    },
-    [updatePrefs],
-  );
-
-  const disableBiometricLock = useCallback(() => {
-    const cur = stateRef.current.preferences;
-    const hasPassword = Boolean(cur.lockPasswordHash && cur.lockPasswordSalt);
-    const hasPattern = Boolean(cur.lockPatternHash && cur.lockPatternSalt);
-    if (hasPassword || hasPattern) {
-      updatePrefs({
-        lockBiometricEnabled: false,
-        lockBiometricCredId: '',
-        walletLockType: cur.walletLockType === 'BIOMETRIC' ? (hasPassword ? 'PASSWORD' : 'PATTERN') : cur.walletLockType,
-      });
-    } else {
-      updatePrefs({
-        walletLockEnabled: false,
-        walletLockType: 'NONE',
-        lockBiometricEnabled: false,
-        lockBiometricCredId: '',
-      });
-    }
-    emitToast('Sidik jari dinonaktifkan');
-  }, [emitToast, updatePrefs]);
 
   const disableWalletLock = useCallback(() => {
     updatePrefs({
@@ -1827,7 +1909,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           emitToast(
             res.hasUpdate
               ? `Update tersedia: v${res.latestVersion}`
-              : `Aplikasi sudah versi terbaru (v${APP_VERSION})`,
+              : `Aplikasi sudah rilis terbaru (v${APP_VERSION})`,
           );
         }
       } catch (err) {
@@ -1972,7 +2054,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (document.hidden) return;
       const current = stateRef.current;
       const active = current.nodes.find((n) => n.url === current.preferences.activeNodeUrl);
-      const stale = !active || !active.online || Date.now() - (active.lastCheckedMs || 0) > 20_000;
+      const stale = !active || !active.online || Date.now() - (active.lastCheckedMs || 0) > 15_000;
       if (stale) {
         void runKeepAlive();
       }
@@ -1980,7 +2062,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const timer = window.setInterval(() => {
       void runKeepAlive();
-    }, 20_000);
+    }, 15_000);
     window.addEventListener('online', onBrowserOnline);
     document.addEventListener('visibilitychange', onVisible);
 
@@ -2021,12 +2103,14 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.clearInterval(timer);
   }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode, syncPayoutRulesNow, scanNodesAndSync]);
 
-  // Fast confirmation polling (every 15s) while any transaction for the active wallet is PENDING
+  // Fast confirmation polling (every 6s) while any transaction for the active wallet is PENDING or SENDING
   const hasPendingTx = useMemo(
     () =>
       Boolean(
         activeWallet &&
-          state.transactions.some((t) => t.walletAddress === activeWallet.address && t.status === 'PENDING'),
+          state.transactions.some(
+            (t) => t.walletAddress === activeWallet.address && (t.status === 'PENDING' || t.status === 'SENDING'),
+          ),
       ),
     [activeWallet, state.transactions],
   );
@@ -2041,7 +2125,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (wallet && node) {
         void syncWalletFromNode(node.url, wallet);
       }
-    }, 15_000);
+    }, 6_000);
     return () => window.clearInterval(timer);
   }, [isHydrated, hasPendingTx, syncWalletFromNode]);
 
@@ -2110,8 +2194,6 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setFiatCurrency,
     enablePasswordLock,
     enablePatternLock,
-    enableBiometricLock,
-    disableBiometricLock,
     disableWalletLock,
     checkForAppUpdate,
   };

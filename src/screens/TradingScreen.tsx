@@ -13,6 +13,17 @@ import {
   Search,
   Wifi,
   WifiOff,
+  ChevronDown,
+  Crosshair,
+  Slash,
+  AlignJustify,
+  Brush,
+  Type,
+  Smile,
+  SlidersHorizontal,
+  GitBranch,
+  ArrowUpRight,
+  ArrowDownRight,
 } from 'lucide-react';
 import type {
   ExchangeBalance,
@@ -49,11 +60,35 @@ type RefreshMode = 'FAST' | 'NORMAL' | 'MANUAL';
 const NATIVE_CANDLE_EXCHANGES: ReadonlySet<ExchangeId> = new Set(['POLONIEX', 'GATE_IO', 'BITBNS']);
 
 const INTERVAL_OPTIONS: Array<{ id: CandleInterval; label: string }> = [
-  { id: '15m', label: '15m' },
+  { id: '15m', label: '15mnt' },
   { id: '1h', label: '1j' },
   { id: '4h', label: '4j' },
-  { id: '1d', label: '1h' },
+  { id: '1d', label: '1H' },
 ];
+
+const BASE_NAMES: Record<string, string> = {
+  XEM: 'NEM',
+  BTC: 'Bitcoin',
+  ETH: 'Ethereum',
+  TRX: 'TRON',
+  SOL: 'Solana',
+  XRP: 'Ripple',
+  BNB: 'BNB',
+  DOGE: 'Dogecoin',
+  NEAR: 'NEAR',
+  XMR: 'Monero',
+};
+
+function computeSma(values: number[], period: number): Array<number | null> {
+  const out: Array<number | null> = new Array(values.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    sum += values[i];
+    if (i >= period) sum -= values[i - period];
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  return out;
+}
 
 function getCredFields(exchange: ExchangeId): {
   keyField: keyof VaultPreferences;
@@ -366,19 +401,25 @@ const CandleOrLineChartSvg: React.FC<{
   priceScale?: number;
   base: string;
   quote: string;
+  pairChangePct?: number;
   onSwitchDepth: () => void;
-}> = ({ candles, mode, interval, priceScale, base, quote, onSwitchDepth }) => {
+}> = ({ candles, mode, interval, priceScale, base, quote, pairChangePct = 0, onSwitchDepth }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const closes = useMemo(() => candles.map((c) => c.close), [candles]);
+  const ma5 = useMemo(() => computeSma(closes, 5), [closes]);
+  const ma10 = useMemo(() => computeSma(closes, 10), [closes]);
+  const ma30 = useMemo(() => computeSma(closes, 30), [closes]);
 
   if (candles.length === 0) {
     return (
-      <div className="h-[240px] flex flex-col items-center justify-center text-xs text-vault-text-tertiary gap-2 text-center px-4">
-        <BarChart2 className="w-6 h-6 opacity-60" />
+      <div className="h-[290px] flex flex-col items-center justify-center text-xs text-slate-400 gap-2 text-center px-4">
+        <BarChart2 className="w-6 h-6 opacity-60 text-[#00B578]" />
         <p>Riwayat candlestick belum tersedia dari API publik bursa ini.</p>
         <button
           type="button"
           onClick={onSwitchDepth}
-          className="px-3 py-1.5 rounded-lg bg-nem-teal-dark border border-nem-teal/40 text-nem-teal text-xs font-semibold cursor-pointer"
+          className="px-3 py-1.5 rounded-md bg-[#00B578]/15 border border-[#00B578]/40 text-[#00B578] text-xs font-semibold cursor-pointer"
         >
           Lihat Grafik Kedalaman
         </button>
@@ -386,15 +427,15 @@ const CandleOrLineChartSvg: React.FC<{
     );
   }
 
-  const W = 680;
-  const H = 250;
+  const W = 720;
+  const H = 310;
   const padL = 8;
-  const padR = 74;
-  const padT = 18;
-  const volH = 42;
-  const padB = 24;
+  const padR = 72;
+  const padT = 36;
+  const volH = 54;
+  const padB = 22;
   const plotW = W - padL - padR;
-  const priceH = H - padT - padB - volH - 6;
+  const priceH = H - padT - padB - volH - 12;
 
   const minLow = Math.min(...candles.map((c) => c.low));
   const maxHigh = Math.max(...candles.map((c) => c.high));
@@ -405,25 +446,82 @@ const CandleOrLineChartSvg: React.FC<{
   const maxVol = Math.max(...candles.map((c) => c.volume), 1e-9);
 
   const stepX = plotW / Math.max(candles.length, 1);
-  const bodyW = Math.max(3, Math.min(11, stepX * 0.62));
+  const bodyW = Math.max(2.5, Math.min(10, stepX * 0.6));
   const toX = (i: number) => padL + i * stepX + stepX / 2;
   const toY = (p: number) => padT + priceH - ((p - lo) / ySpan) * priceH;
-  const volTop = padT + priceH + 6;
+  const volTop = padT + priceH + 10;
   const toVolH = (v: number) => (v / maxVol) * volH;
 
+  const buildMaPath = (series: Array<number | null>) => {
+    let d = '';
+    for (let i = 0; i < series.length; i++) {
+      const val = series[i];
+      if (val === null || !Number.isFinite(val)) continue;
+      d += `${d ? ' L ' : 'M '}${toX(i).toFixed(1)} ${toY(val).toFixed(1)}`;
+    }
+    return d;
+  };
+
+  const activeIdx = hoverIdx !== null ? hoverIdx : candles.length - 1;
+  const activeCandle = candles[activeIdx] || candles[candles.length - 1];
   const lastCandle = candles[candles.length - 1];
   const firstCandle = candles[0];
   const trendUp = lastCandle.close >= firstCandle.open;
   const linePath = candles.map((c, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(c.close).toFixed(1)}`).join(' ');
   const areaPath = `${linePath} L ${toX(candles.length - 1).toFixed(1)} ${(padT + priceH).toFixed(1)} L ${toX(0).toFixed(1)} ${(padT + priceH).toFixed(1)} Z`;
-  const hovered = hoverIdx !== null ? candles[hoverIdx] : null;
   const lastY = toY(lastCandle.close);
+  const candleChgPct =
+    activeCandle.open > 0 ? ((activeCandle.close - activeCandle.open) / activeCandle.open) * 100 : 0;
+
+  const ma5Val = ma5[activeIdx];
+  const ma10Val = ma10[activeIdx];
+  const ma30Val = ma30[activeIdx];
 
   return (
-    <div className="relative select-none">
+    <div className="relative select-none bg-[#0B0D11]">
+      {/* Poloniex OHLC + MA Legend Overlay */}
+      <div className="px-2.5 pt-2 pb-1 flex flex-col gap-0.5 text-[10px] font-mono leading-tight pointer-events-none">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+          <span className="text-slate-300 font-semibold font-sans">{base}/{quote}</span>
+          <span className={pairChangePct >= 0 ? 'text-[#00B578]' : 'text-[#E64855]'}>
+            {pairChangePct >= 0 ? '+' : ''}
+            {formatMarketNumber(pairChangePct, 2, 2)}%
+          </span>
+          <span className="text-slate-400">
+            O<span className="text-[#00B578] ml-0.5">{formatMarketPrice(activeCandle.open, priceScale)}</span>
+          </span>
+          <span className="text-slate-400">
+            H<span className="text-[#00B578] ml-0.5">{formatMarketPrice(activeCandle.high, priceScale)}</span>
+          </span>
+          <span className="text-slate-400">
+            L<span className="text-[#E64855] ml-0.5">{formatMarketPrice(activeCandle.low, priceScale)}</span>
+          </span>
+          <span className="text-slate-400">
+            C<span className={candleChgPct >= 0 ? 'text-[#00B578] ml-0.5' : 'text-[#E64855] ml-0.5'}>
+              {formatMarketPrice(activeCandle.close, priceScale)}
+            </span>
+          </span>
+          <span className={candleChgPct >= 0 ? 'text-[#00B578]' : 'text-[#E64855]'}>
+            ({candleChgPct >= 0 ? '+' : ''}
+            {candleChgPct.toFixed(2)}%)
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px]">
+          <span className="text-slate-500">
+            MA 5 close <span className="text-[#3B82F6] font-semibold">{ma5Val ? formatMarketPrice(ma5Val, priceScale) : '—'}</span>
+          </span>
+          <span className="text-slate-500">
+            MA 10 close <span className="text-[#22D3EE] font-semibold">{ma10Val ? formatMarketPrice(ma10Val, priceScale) : '—'}</span>
+          </span>
+          <span className="text-slate-500">
+            MA 30 close <span className="text-[#8B5CF6] font-semibold">{ma30Val ? formatMarketPrice(ma30Val, priceScale) : '—'}</span>
+          </span>
+        </div>
+      </div>
+
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-[230px] sm:h-[260px] block"
+        className="w-full h-[270px] sm:h-[310px] block"
         onMouseLeave={() => setHoverIdx(null)}
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -433,32 +531,47 @@ const CandleOrLineChartSvg: React.FC<{
         }}
       >
         <defs>
-          <linearGradient id="priceLineFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={trendUp ? '#14b8a6' : '#ef4444'} stopOpacity="0.32" />
-            <stop offset="100%" stopColor={trendUp ? '#14b8a6' : '#ef4444'} stopOpacity="0.02" />
+          <linearGradient id="poloPriceLineFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={trendUp ? '#00B578' : '#E64855'} stopOpacity="0.28" />
+            <stop offset="100%" stopColor={trendUp ? '#00B578' : '#E64855'} stopOpacity="0.01" />
           </linearGradient>
         </defs>
 
-        {/* Price Grid Lines */}
-        {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+        {/* Horizontal & Vertical Gridlines matching Poloniex */}
+        {[0, 0.2, 0.4, 0.6, 0.8, 1].map((frac) => {
           const p = lo + frac * ySpan;
           const y = toY(p);
           return (
-            <g key={frac}>
-              <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="rgba(148,163,184,0.13)" strokeDasharray="3 3" />
-              <text x={W - padR + 5} y={y + 3} fontSize="10" fill="rgba(148,163,184,0.75)" fontFamily="monospace">
+            <g key={`hy-${frac}`}>
+              <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="#1B2029" strokeWidth="1" />
+              <text x={W - padR + 6} y={y + 3} fontSize="9.5" fill="#7D8696" fontFamily="monospace">
                 {formatMarketPrice(p, priceScale)}
               </text>
             </g>
           );
         })}
+        {[0.15, 0.35, 0.55, 0.75, 0.92].map((frac) => {
+          const x = padL + frac * plotW;
+          return <line key={`vx-${frac}`} x1={x} x2={x} y1={padT} y2={volTop + volH} stroke="#161B23" strokeWidth="1" />;
+        })}
+
+        {/* Divider line before Volume */}
+        <line x1={padL} x2={W - padR} y1={volTop - 2} y2={volTop - 2} stroke="#1E232D" strokeWidth="1" />
+
+        {/* Volume SMA label */}
+        <text x={padL + 4} y={volTop + 10} fontSize="9.5" fill="#64748B" fontFamily="monospace">
+          Volume SMA{' '}
+          <tspan fill="#00B578" fontWeight="600">
+            {formatMarketQty(activeCandle.volume)}
+          </tspan>
+        </text>
 
         {/* Candles or Line */}
         {mode === 'CANDLE' ? (
           candles.map((c, i) => {
             const x = toX(i);
             const up = c.close >= c.open;
-            const color = up ? '#14b8a6' : '#ef4444';
+            const color = up ? '#00B578' : '#E64855';
             const yHigh = toY(c.high);
             const yLow = toY(c.low);
             const yOpen = toY(c.open);
@@ -468,16 +581,21 @@ const CandleOrLineChartSvg: React.FC<{
             return (
               <g key={`${c.timeMs}-${i}`}>
                 <line x1={x} x2={x} y1={yHigh} y2={yLow} stroke={color} strokeWidth="1.2" />
-                <rect x={x - bodyW / 2} y={top} width={bodyW} height={height} fill={color} rx="0.8" />
+                <rect x={x - bodyW / 2} y={top} width={bodyW} height={height} fill={color} rx="0.5" />
               </g>
             );
           })
         ) : (
           <g>
-            <path d={areaPath} fill="url(#priceLineFill)" />
-            <path d={linePath} fill="none" stroke={trendUp ? '#14b8a6' : '#ef4444'} strokeWidth="2" />
+            <path d={areaPath} fill="url(#poloPriceLineFill)" />
+            <path d={linePath} fill="none" stroke={trendUp ? '#00B578' : '#E64855'} strokeWidth="1.8" />
           </g>
         )}
+
+        {/* Moving Averages (MA 5 / MA 10 / MA 30) */}
+        <path d={buildMaPath(ma30)} fill="none" stroke="#8B5CF6" strokeWidth="1.2" strokeOpacity="0.85" />
+        <path d={buildMaPath(ma10)} fill="none" stroke="#22D3EE" strokeWidth="1.2" strokeOpacity="0.85" />
+        <path d={buildMaPath(ma5)} fill="none" stroke="#3B82F6" strokeWidth="1.2" strokeOpacity="0.9" />
 
         {/* Volume Histogram */}
         {candles.map((c, i) => {
@@ -491,53 +609,53 @@ const CandleOrLineChartSvg: React.FC<{
               y={volTop + volH - vh}
               width={bodyW}
               height={vh}
-              fill={up ? 'rgba(20,184,166,0.35)' : 'rgba(239,68,68,0.35)'}
+              fill={up ? 'rgba(0,181,120,0.45)' : 'rgba(230,72,85,0.45)'}
               rx="0.5"
             />
           );
         })}
 
-        {/* Last Price Dashed Line & Tag */}
+        {/* Last Price Dashed Line & Right Axis Pill */}
         <line
           x1={padL}
           x2={W - padR}
           y1={lastY}
           y2={lastY}
-          stroke={trendUp ? '#14b8a6' : '#ef4444'}
-          strokeDasharray="4 3"
-          strokeOpacity="0.7"
+          stroke={trendUp ? '#00B578' : '#E64855'}
+          strokeDasharray="3 3"
+          strokeOpacity="0.75"
         />
         <rect
-          x={W - padR + 1}
-          y={lastY - 8}
-          width={padR - 4}
-          height={16}
+          x={W - padR + 2}
+          y={lastY - 9}
+          width={padR - 5}
+          height={18}
           rx="3"
-          fill={trendUp ? '#14b8a6' : '#ef4444'}
+          fill={trendUp ? '#00B578' : '#E64855'}
         />
         <text
-          x={W - padR + 5}
+          x={W - padR + 6}
           y={lastY + 3.5}
           fontSize="9.5"
           fontWeight="bold"
-          fill="#0b0f14"
+          fill="#FFFFFF"
           fontFamily="monospace"
         >
           {formatMarketPrice(lastCandle.close, priceScale)}
         </text>
 
         {/* Time Axis Labels */}
-        {[0, 0.33, 0.66, 1].map((frac) => {
+        {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
           const idx = Math.min(candles.length - 1, Math.round(frac * (candles.length - 1)));
           const x = toX(idx);
           return (
             <text
-              key={frac}
+              key={`tx-${frac}`}
               x={x}
-              y={H - 6}
-              fontSize="10"
+              y={H - 5}
+              fontSize="9.5"
               textAnchor={frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}
-              fill="rgba(148,163,184,0.75)"
+              fill="#64748B"
               fontFamily="monospace"
             >
               {formatCandleAxisTime(candles[idx].timeMs, interval)}
@@ -546,30 +664,17 @@ const CandleOrLineChartSvg: React.FC<{
         })}
 
         {/* Hover Crosshair */}
-        {hoverIdx !== null && hovered && (
+        {hoverIdx !== null && activeCandle && (
           <line
             x1={toX(hoverIdx)}
             x2={toX(hoverIdx)}
             y1={padT}
             y2={volTop + volH}
-            stroke="rgba(56,189,248,0.55)"
+            stroke="rgba(148,163,184,0.45)"
             strokeDasharray="2 2"
           />
         )}
       </svg>
-
-      {hovered && (
-        <div className="absolute top-2 left-3 px-2.5 py-1.5 rounded-lg bg-vault-bg/95 border border-vault-border text-[11px] font-mono shadow-lg pointer-events-none flex flex-wrap gap-x-3 gap-y-0.5">
-          <span className="text-vault-text-tertiary">{formatCandleAxisTime(hovered.timeMs, interval)}</span>
-          <span className="text-vault-text">O: {formatMarketPrice(hovered.open, priceScale)}</span>
-          <span className="text-nem-teal">H: {formatMarketPrice(hovered.high, priceScale)}</span>
-          <span className="text-vault-error">L: {formatMarketPrice(hovered.low, priceScale)}</span>
-          <span className="text-vault-text font-bold">C: {formatMarketPrice(hovered.close, priceScale)}</span>
-          <span className="text-nem-cyan">
-            Vol: {formatMarketQty(hovered.volume)} {base} ({quote})
-          </span>
-        </div>
-      )}
     </div>
   );
 };
@@ -616,8 +721,12 @@ export const TradingScreen: React.FC = () => {
 
   const [orderSide, setOrderSide] = useState<'BUY' | 'SELL'>('BUY');
   const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('LIMIT');
+  const [ticketTab, setTicketTab] = useState<'LIMIT' | 'MARKET' | 'TPSL'>('LIMIT');
   const [priceInput, setPriceInput] = useState('');
   const [qtyInput, setQtyInput] = useState('');
+  const [sliderPct, setSliderPct] = useState(0);
+  const [pairMenuOpen, setPairMenuOpen] = useState(false);
+  const [tickDecimals, setTickDecimals] = useState<number>(5);
   const [submitting, setSubmitting] = useState(false);
 
   const marketReqIdRef = useRef(0);
@@ -1084,297 +1193,233 @@ export const TradingScreen: React.FC = () => {
     }
   };
 
+  const pairChangeNum = Number(ticker?.changePercent24h || 0);
+  const pairIsDown = pairChangeNum < 0;
+  const lastPriceNum = Number(ticker?.lastPrice || orderBookView?.referencePrice || 0);
+  const estBaseVol24h =
+    ticker && lastPriceNum > 0 ? Number(ticker.quoteVolume24h || 0) / lastPriceNum : 0;
+  const displayScale = tradeLimits?.priceScale ?? tickDecimals;
+
+  const availQuote = Number(balances.find((b) => b.currency.toUpperCase() === quoteAsset)?.available || 0);
+  const availBase = Number(balances.find((b) => b.currency.toUpperCase() === baseAsset)?.available || 0);
+  const activeAvail = orderSide === 'BUY' ? availQuote : availBase;
+  const effRefPrice = Number(normalizeOrderDecimal(priceInput, displayScale) || lastPriceNum || 0);
+  const maxBuyQty = effRefPrice > 0 && availQuote > 0 ? availQuote / effRefPrice : 0;
+  const maxSellQuote = effRefPrice > 0 && availBase > 0 ? availBase * effRefPrice : 0;
+  const cleanQtyNum = Number(normalizeOrderDecimal(qtyInput, tradeLimits?.quantityScale ?? 6) || 0);
+  const estTotalNum =
+    orderType === 'LIMIT' && cleanQtyNum > 0 && effRefPrice > 0 ? cleanQtyNum * effRefPrice : 0;
+  const estFeeVal = estTotalNum > 0 ? estTotalNum * 0.002 : 0;
+
   return (
-    <div className="w-full px-2.5 sm:px-4 py-3 space-y-3.5">
-      <SectionHeader
-        title={s.spotTradingTitle}
-        subtitle="Terminal Pasar Real-Time · Format Desimal 1 000,1"
-        trailing={
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                setRefreshMode((prev) => (prev === 'FAST' ? 'NORMAL' : prev === 'NORMAL' ? 'MANUAL' : 'FAST'))
-              }
-              className={`px-2.5 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
-                refreshMode === 'FAST'
-                  ? 'bg-nem-teal-dark border-nem-teal/40 text-nem-teal'
-                  : refreshMode === 'NORMAL'
-                    ? 'bg-nem-cyan-dark border-nem-cyan/40 text-nem-cyan'
-                    : 'bg-vault-card border-vault-border text-vault-text-secondary'
-              }`}
-              title="Ubah kecepatan auto-refresh: Live 4d / Live 10d / Manual"
-            >
-              <Activity className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {refreshMode === 'FAST' ? 'Live 4d' : refreshMode === 'NORMAL' ? 'Live 10d' : 'Manual'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowApiModal(true)}
-              className={`p-2 rounded-xl border cursor-pointer ${
-                isConnected
-                  ? 'bg-nem-teal-dark border-nem-teal/40 text-nem-teal'
-                  : 'bg-nem-gold-dark border-nem-gold/40 text-nem-gold'
-              }`}
-              aria-label={`Atur API Key ${meta.label}`}
-            >
-              <Key className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void refreshMarket(false, true);
-                if (isConnected) void refreshAccount(false);
-              }}
-              className="p-2 rounded-xl bg-vault-card border border-vault-border text-nem-cyan hover:bg-vault-elevated cursor-pointer"
-              aria-label="Muat ulang"
-            >
-              <RefreshCw className={`w-4 h-4 ${loadingMarket ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        }
-      />
+    <div className="w-full px-1.5 sm:px-3 py-2 space-y-2 bg-[#0B0D11] text-slate-100 rounded-2xl">
+      {/* Compact Exchange Switcher (All 6 Exchanges Preserved) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          {EXCHANGE_ORDER.map((ex) => {
+            const exCreds = getCredFields(ex);
+            const connected = Boolean(v.preferences[exCreds.keyField] && v.preferences[exCreds.secretField]);
+            const active = exchange === ex;
+            return (
+              <button
+                key={ex}
+                type="button"
+                onClick={() => handleSelectExchange(ex)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer flex items-center gap-1.5 transition-colors border ${
+                  active
+                    ? 'bg-[#1B1F27] border-[#00B578]/60 text-white'
+                    : 'bg-transparent border-transparent text-slate-400 hover:text-white hover:bg-[#161A22]'
+                }`}
+              >
+                <span>{EXCHANGE_META[ex].label}</span>
+                {connected && (
+                  <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-[#00B578]' : 'bg-[#00B578]/70'}`} />
+                )}
+              </button>
+            );
+          })}
+        </div>
 
-      {/* Exchange Selector (6 Exchanges) */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 bg-vault-card border border-vault-border rounded-xl">
-        {EXCHANGE_ORDER.map((ex) => {
-          const exCreds = getCredFields(ex);
-          const connected = Boolean(v.preferences[exCreds.keyField] && v.preferences[exCreds.secretField]);
-          return (
-            <button
-              key={ex}
-              type="button"
-              onClick={() => handleSelectExchange(ex)}
-              className={`px-2 py-2 rounded-lg text-xs font-semibold cursor-pointer flex items-center justify-center gap-1 transition-colors ${
-                exchange === ex
-                  ? 'bg-nem-teal text-slate-950'
-                  : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated'
-              }`}
-            >
-              <span className="truncate">{EXCHANGE_META[ex].label}</span>
-              {connected && (
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    exchange === ex ? 'bg-slate-950' : 'bg-nem-teal'
-                  }`}
-                />
-              )}
-            </button>
-          );
-        })}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setRefreshMode((prev) => (prev === 'FAST' ? 'NORMAL' : prev === 'NORMAL' ? 'MANUAL' : 'FAST'))
+            }
+            className="px-2 py-1 rounded-md bg-[#161A22] border border-[#222731] text-[10px] font-mono text-slate-300 hover:border-[#00B578]/50 flex items-center gap-1 cursor-pointer"
+            title="Ubah kecepatan auto-refresh: Live 4d / Live 10d / Manual"
+          >
+            <Activity className="w-3 h-3 text-[#00B578]" />
+            <span>{refreshMode === 'FAST' ? 'Live 4d' : refreshMode === 'NORMAL' ? 'Live 10d' : 'Manual'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowApiModal(true)}
+            className={`px-2.5 py-1 rounded-md border text-[10px] font-semibold flex items-center gap-1 cursor-pointer ${
+              isConnected
+                ? 'bg-[#00B578]/15 border-[#00B578]/40 text-[#00B578]'
+                : 'bg-[#161A22] border-[#222731] text-slate-300 hover:border-[#00B578]/50'
+            }`}
+            aria-label={`Atur API Key ${meta.label}`}
+          >
+            <Key className="w-3 h-3" />
+            <span className="hidden sm:inline">{isConnected ? 'API Aktif' : 'API Key'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void refreshMarket(false, true);
+              if (isConnected) void refreshAccount(false);
+            }}
+            className="p-1.5 rounded-md bg-[#161A22] border border-[#222731] text-slate-300 hover:text-white cursor-pointer"
+            aria-label="Muat ulang"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingMarket ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
       </div>
 
-      {/* Always-Online Exchange Status Bar */}
-      <div
-        className={`px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-          connStatus === 'ONLINE'
-            ? 'bg-nem-teal-dark/35 border-nem-teal/35 text-nem-teal'
-            : connStatus === 'OFFLINE'
-              ? 'bg-vault-error-bg border-vault-error/35 text-vault-error'
-              : 'bg-nem-gold-dark/45 border-nem-gold/40 text-nem-gold'
-        }`}
-      >
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {connStatus === 'OFFLINE' ? (
-            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+      {/* Poloniex Top Ticker Header Bar */}
+      <div className="bg-[#12151B] border border-[#222731] rounded-lg px-3 py-2.5 flex flex-wrap items-center gap-x-6 gap-y-2.5 relative">
+        {/* Coin Icon + Pair Dropdown */}
+        <div className="relative flex items-center gap-2.5 shrink-0">
+          {baseAsset === 'XEM' ? (
+            <img
+              src="/assets/img_xem_balance_logo.png"
+              alt="XEM"
+              className="w-7 h-7 rounded-full object-contain bg-[#1B1F27] p-0.5 border border-[#2A313E]"
+            />
           ) : (
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span
-                className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                  connStatus === 'ONLINE' ? 'bg-nem-teal' : 'bg-nem-gold'
-                }`}
-              />
-              <span
-                className={`relative inline-flex rounded-full h-2 w-2 ${
-                  connStatus === 'ONLINE' ? 'bg-nem-teal' : 'bg-nem-gold'
-                }`}
-              />
-            </span>
+            <div className="w-7 h-7 rounded-full bg-[#1B1F27] border border-[#2A313E] flex items-center justify-center text-[10px] font-bold text-[#00B578]">
+              {baseAsset.slice(0, 3)}
+            </div>
           )}
-          <span className="font-bold uppercase tracking-wide">
-            {connStatus === 'ONLINE'
-              ? `ONLINE · ${meta.label}`
-              : connStatus === 'CONNECTING'
-                ? `MENGHUBUNGKAN · ${meta.label}…`
-                : connStatus === 'RETRYING'
-                  ? isStaleData
-                    ? `STABIL (Data Terakhir) · ${meta.label}`
-                    : `MENYAMBUNG ULANG · ${meta.label}…`
-                  : connStatus === 'COOLDOWN'
-                    ? `COOLDOWN 429 (${cooldownRemainingSec}d)`
-                    : `OFFLINE · ${meta.label}`}
-          </span>
-          {latencyMs > 0 && connStatus === 'ONLINE' && (
-            <span className="font-mono px-1.5 py-0.5 rounded bg-vault-bg/60 border border-current/20">
-              {latencyMs}ms
-            </span>
-          )}
-          <span className="px-1.5 py-0.5 rounded bg-vault-bg/50 border border-vault-border text-vault-text-secondary font-medium">
-            {isConnected ? 'API Terhubung' : 'Pasar Publik'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 font-mono text-[10px] text-vault-text-secondary shrink-0">
-          {lastUpdatedMs > 0 && (
-            <span className="inline-flex items-center gap-1">
-              <Wifi className="w-3 h-3 text-nem-teal" />
-              {formatTradeTime(lastUpdatedMs)}
-            </span>
-          )}
-          {lastAccountUpdatedMs > 0 && isConnected && (
-            <span className="hidden sm:inline text-vault-text-tertiary">
-              · Saldo {formatTradeTime(lastAccountUpdatedMs)}
-            </span>
-          )}
-          {connStatus === 'OFFLINE' && (
-            <button
-              type="button"
-              onClick={() => {
-                void refreshMarket(false, true);
-                if (isConnected) void refreshAccount(false);
-              }}
-              className="px-2 py-0.5 rounded-md bg-vault-bg border border-vault-error/40 text-vault-text font-semibold cursor-pointer hover:bg-vault-elevated"
-            >
-              Hubungkan Ulang
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Market Pair & 24h Ticker Bar */}
-      <VaultCard className="p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <div className="px-2.5 py-1 rounded-lg bg-vault-surface border border-vault-border flex items-center gap-1.5 shrink-0">
-              <span className="text-sm font-extrabold font-mono text-vault-text">
+          <button
+            type="button"
+            onClick={() => setPairMenuOpen((o) => !o)}
+            className="text-left group cursor-pointer"
+          >
+            <div className="flex items-center gap-1">
+              <span className="text-base font-extrabold text-white tracking-tight">
                 {baseAsset}/{quoteAsset}
               </span>
-              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-nem-teal-dark text-nem-teal">
-                Spot
-              </span>
+              <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-white" />
             </div>
-            <div className="flex flex-wrap items-center gap-1">
-              {meta.quickPairs.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => handleSelectSymbol(p)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-mono font-medium border cursor-pointer ${
-                    symbol === p
-                      ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/50'
-                      : 'bg-vault-surface text-vault-text-secondary border-vault-border hover:text-vault-text'
-                  }`}
-                >
-                  {p.replace('_', '/')}
-                </button>
-              ))}
+            <div className="text-[11px] text-slate-400 leading-none">
+              {BASE_NAMES[baseAsset] || meta.label}
             </div>
-          </div>
+          </button>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const clean = customPairInput.trim().toUpperCase().replace(/[/-]/g, '_');
-              if (/^[A-Z0-9]{2,10}_[A-Z0-9]{2,10}$/.test(clean)) {
-                handleSelectSymbol(clean);
-                setCustomPairInput('');
-              } else if (clean) {
-                v.emitToast('Format pair tidak valid. Gunakan contoh: XEM_USDT atau BTC_USDT');
-              }
-            }}
-            className="flex items-center gap-1.5"
+          {pairMenuOpen && (
+            <div className="absolute left-0 top-11 z-40 w-64 rounded-xl bg-[#161A22] border border-[#2A313E] shadow-2xl p-2.5 space-y-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = customPairInput.trim().toUpperCase().replace(/[/-]/g, '_');
+                  if (/^[A-Z0-9]{2,10}_[A-Z0-9]{2,10}$/.test(clean)) {
+                    handleSelectSymbol(clean);
+                    setCustomPairInput('');
+                    setPairMenuOpen(false);
+                  } else if (clean) {
+                    v.emitToast('Format pair tidak valid. Contoh: XEM_USDT');
+                  }
+                }}
+                className="relative"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={customPairInput}
+                  onChange={(e) => setCustomPairInput(e.target.value)}
+                  placeholder="Cari pair (cth: XEM_BTC)"
+                  autoFocus
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#0B0D11] border border-[#2A313E] text-xs font-mono text-white focus:outline-none focus:border-[#00B578]"
+                />
+              </form>
+              <div className="flex flex-wrap gap-1">
+                {meta.quickPairs.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      handleSelectSymbol(p);
+                      setPairMenuOpen(false);
+                    }}
+                    className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer border ${
+                      symbol === p
+                        ? 'bg-[#00B578]/20 border-[#00B578]/50 text-[#00B578]'
+                        : 'bg-[#0B0D11] border-[#222731] text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {p.replace('_', '/')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Big Bold Live Price */}
+        <div className="shrink-0 pr-2">
+          <div
+            className={`text-lg sm:text-xl font-mono font-extrabold tabular-nums leading-tight ${
+              pairIsDown ? 'text-[#E64855]' : 'text-[#00B578]'
+            }`}
           >
-            <div className="relative">
-              <Search className="w-3 h-3 text-vault-text-tertiary absolute left-2 top-1/2 -translate-y-1/2" />
-              <input
-                value={customPairInput}
-                onChange={(e) => setCustomPairInput(e.target.value)}
-                placeholder="Cari pair (XEM_BTC)"
-                className="w-36 pl-6 pr-2 py-1 rounded-lg bg-vault-surface border border-vault-border text-[11px] font-mono text-vault-text focus:outline-none focus:border-nem-teal"
-              />
-            </div>
-            <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono text-vault-text-tertiary pl-1">
-              <span>{meta.subtitle}</span>
-              {lastUpdatedMs > 0 && (
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
-                  {formatTradeTime(lastUpdatedMs)}
-                </span>
-              )}
-            </div>
-          </form>
+            {ticker ? formatMarketPrice(ticker.lastPrice, displayScale) : loadingMarket ? '…' : '—'}
+          </div>
+          <div className="text-[10px] font-mono text-slate-400">
+            {quoteAsset === 'USDT' || quoteAsset === 'USD'
+              ? `$${lastPriceNum > 0 ? lastPriceNum.toFixed(lastPriceNum < 0.01 ? 4 : 2) : '0.00'}`
+              : `${quoteAsset} Spot`}
+          </div>
         </div>
 
-        {/* Inline 24h Ticker Stats */}
-        <div className="pt-2 border-t border-vault-border grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-2 items-center">
+        {/* Inline 24h Market Stats */}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] flex-1 min-w-[200px]">
           <div>
-            <div className="text-[10px] text-vault-text-tertiary">Harga Terakhir ({quoteAsset})</div>
-            <div
-              className={`text-base sm:text-lg font-mono font-extrabold tabular-nums leading-tight ${
-                ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
-              }`}
-            >
-              {ticker ? formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale) : loadingMarket ? '…' : '—'}
+            <div className="text-[10px] text-slate-500">Perubahan 24 jam</div>
+            <div className={`font-mono font-bold tabular-nums ${pairIsDown ? 'text-[#E64855]' : 'text-[#00B578]'}`}>
+              {ticker ? `${pairChangeNum >= 0 ? '' : ''}${formatMarketNumber(pairChangeNum, 2, 2)}%` : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-vault-text-tertiary">Perubahan 24j</div>
-            <div
-              className={`text-xs font-mono font-bold tabular-nums ${
-                ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
-              }`}
-            >
-              {ticker
-                ? `${Number(ticker.changePercent24h) >= 0 ? '+' : ''}${formatMarketNumber(ticker.changePercent24h, 2, 2)}%`
-                : '—'}
+            <div className="text-[10px] text-slate-500">Tinggi 24 jam</div>
+            <div className="font-mono font-semibold text-slate-100 tabular-nums">
+              {ticker ? formatMarketPrice(ticker.high24h, displayScale) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-vault-text-tertiary">Bid / Ask Terbaik</div>
-            <div className="text-[11px] font-mono tabular-nums text-vault-text truncate">
-              <span className="text-nem-teal">
-                {formatMarketPrice(orderBookView?.bestBid || ticker?.bestBid || 0, tradeLimits?.priceScale)}
-              </span>
-              <span className="text-vault-text-tertiary"> / </span>
-              <span className="text-vault-error">
-                {formatMarketPrice(orderBookView?.bestAsk || ticker?.bestAsk || 0, tradeLimits?.priceScale)}
-              </span>
+            <div className="text-[10px] text-slate-500">Rendah 24 jam</div>
+            <div className="font-mono font-semibold text-slate-100 tabular-nums">
+              {ticker ? formatMarketPrice(ticker.low24h, displayScale) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-vault-text-tertiary">Tertinggi 24j</div>
-            <div className="text-xs font-mono tabular-nums text-vault-text">
-              {ticker ? formatMarketPrice(ticker.high24h, tradeLimits?.priceScale) : '—'}
+            <div className="text-[10px] text-slate-500">Volume 24 jam({baseAsset})</div>
+            <div className="font-mono font-semibold text-slate-100 tabular-nums">
+              {estBaseVol24h > 0 ? formatMarketQty(estBaseVol24h) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-vault-text-tertiary">Terendah 24j</div>
-            <div className="text-xs font-mono tabular-nums text-vault-text">
-              {ticker ? formatMarketPrice(ticker.low24h, tradeLimits?.priceScale) : '—'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] text-vault-text-tertiary">Volume 24j</div>
-            <div className="text-xs font-mono tabular-nums text-vault-text truncate">
-              {ticker ? `${formatMarketNumber(ticker.quoteVolume24h, 1, 0)} ${quoteAsset}` : '—'}
+            <div className="text-[10px] text-slate-500">Volume 24 jam({quoteAsset})</div>
+            <div className="font-mono font-semibold text-slate-100 tabular-nums">
+              {ticker ? formatMarketNumber(ticker.quoteVolume24h, 4, 0) : '—'}
             </div>
           </div>
         </div>
-      </VaultCard>
+      </div>
 
       {errorMsg && (
-        <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error flex flex-wrap items-start justify-between gap-2">
-          <div className="flex items-start gap-2 min-w-0 flex-1">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">{errorMsg}</span>
+        <div className="px-3 py-2 rounded-lg bg-[#E64855]/10 border border-[#E64855]/35 text-xs text-[#F87171] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="leading-snug">{errorMsg}</span>
           </div>
           {exchange === 'BITBNS' && (
             <button
               type="button"
               onClick={() => setShowApiModal(true)}
-              className="px-2.5 py-1 rounded-lg bg-vault-bg border border-vault-error/40 text-[11px] font-semibold text-vault-text cursor-pointer shrink-0"
+              className="px-2.5 py-1 rounded bg-[#1B1F27] border border-[#E64855]/40 text-[11px] font-semibold text-white cursor-pointer"
             >
               Periksa API Bitbns
             </button>
@@ -1382,451 +1427,557 @@ export const TradingScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Main 3-Column Exchange Spot Terminal Grid: Chart (Left) | Order Book (Center) | Order Form (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-        {/* Column 1: Interactive Chart */}
-        <VaultCard className="lg:col-span-6 p-3 space-y-2.5 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-vault-border">
-            <div className="flex items-center gap-1">
-              {[
-                { id: 'CANDLE' as ChartMode, label: 'Candlestick', icon: BarChart2 },
-                { id: 'LINE' as ChartMode, label: 'Garis', icon: TrendingUp },
-                { id: 'DEPTH' as ChartMode, label: 'Kedalaman', icon: Layers },
-              ].map((m) => (
+      {/* Main 3-Column Poloniex Spot Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-1.5">
+        {/* Column 1: Grafik (Left) */}
+        <div className="lg:col-span-6 bg-[#12151B] border border-[#222731] rounded-lg flex flex-col overflow-hidden">
+          <div className="px-3 pt-2 border-b border-[#222731] flex items-center justify-between gap-2">
+            <span className="pb-2 text-xs font-semibold text-white border-b-2 border-[#00B578]">Grafik</span>
+            <div className="pb-1.5 flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setChartMode('CANDLE')}
+                className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                  chartMode === 'CANDLE' ? 'text-white bg-[#1B1F27]' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                TradingView
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMode('DEPTH')}
+                className={`px-2 py-0.5 rounded cursor-pointer font-semibold ${
+                  chartMode === 'DEPTH' ? 'text-white bg-[#1B1F27]' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Kedalaman
+              </button>
+            </div>
+          </div>
+
+          {/* Timeframe Bar matching Poloniex */}
+          <div className="px-2.5 py-1.5 border-b border-[#1B2029] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setChartMode('LINE')}
+                className={`px-1.5 py-0.5 rounded cursor-pointer font-medium ${
+                  chartMode === 'LINE' ? 'text-[#00B578] bg-[#00B578]/10' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Garis
+              </button>
+              {INTERVAL_OPTIONS.map((opt) => (
                 <button
-                  key={m.id}
+                  key={opt.id}
                   type="button"
-                  onClick={() => setChartMode(m.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
-                    chartMode === m.id
-                      ? 'bg-nem-teal text-slate-950'
-                      : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated'
+                  onClick={() => {
+                    setIntervalState(opt.id);
+                    if (chartMode === 'DEPTH') setChartMode('CANDLE');
+                  }}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer font-medium ${
+                    chartMode !== 'DEPTH' && interval === opt.id
+                      ? 'text-white bg-[#1F2530]'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <m.icon className="w-3.5 h-3.5" />
-                  <span>{m.label}</span>
+                  {opt.label}
                 </button>
               ))}
             </div>
-
-            {chartMode !== 'DEPTH' && (
-              <div className="flex items-center gap-1">
-                {INTERVAL_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setIntervalState(opt.id)}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border cursor-pointer ${
-                      interval === opt.id
-                        ? 'bg-nem-cyan-dark text-nem-cyan border-nem-cyan/40'
-                        : 'bg-vault-surface text-vault-text-secondary border-vault-border hover:text-vault-text'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <span className="text-[10px] font-mono text-slate-500 hidden sm:inline">
+              {meta.label} · {connStatus === 'ONLINE' ? `${latencyMs}ms` : connStatus}
+            </span>
           </div>
 
-          <div className="flex-1 flex flex-col justify-center min-h-[260px]">
-            {chartMode === 'DEPTH' ? (
-              orderBook ? (
-                <DepthChartSvg
-                  orderBook={orderBook}
-                  priceScale={tradeLimits?.priceScale}
+          {/* Chart Body with Slim Left Drawing-Tool Icon Rail */}
+          <div className="flex flex-1 min-h-[320px] bg-[#0B0D11]">
+            <div className="hidden sm:flex flex-col items-center gap-3.5 py-3 px-2 border-r border-[#1B2029] bg-[#12151B] text-slate-500 shrink-0">
+              <Crosshair className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <Slash className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <AlignJustify className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <GitBranch className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <Brush className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <Type className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <Smile className="w-4 h-4 hover:text-slate-200 cursor-pointer" />
+              <SlidersHorizontal className="w-4 h-4 hover:text-slate-200 cursor-pointer mt-auto" />
+            </div>
+
+            <div className="flex-1 min-w-0 flex flex-col justify-center">
+              {chartMode === 'DEPTH' ? (
+                orderBook ? (
+                  <div className="p-2">
+                    <DepthChartSvg
+                      orderBook={orderBook}
+                      priceScale={displayScale}
+                      base={baseAsset}
+                      quote={quoteAsset}
+                    />
+                  </div>
+                ) : (
+                  <div className="h-[300px] flex items-center justify-center text-xs text-slate-500">
+                    {loadingMarket ? 'Memuat grafik kedalaman…' : 'Belum ada data order book.'}
+                  </div>
+                )
+              ) : (
+                <CandleOrLineChartSvg
+                  candles={candles}
+                  mode={chartMode}
+                  interval={interval}
+                  priceScale={displayScale}
                   base={baseAsset}
                   quote={quoteAsset}
+                  pairChangePct={pairChangeNum}
+                  onSwitchDepth={() => setChartMode('DEPTH')}
                 />
-              ) : (
-                <div className="h-[260px] flex items-center justify-center text-xs text-vault-text-tertiary">
-                  {loadingMarket ? 'Memuat grafik kedalaman…' : 'Belum ada data order book.'}
-                </div>
-              )
-            ) : (
-              <CandleOrLineChartSvg
-                candles={candles}
-                mode={chartMode}
-                interval={interval}
-                priceScale={tradeLimits?.priceScale}
-                base={baseAsset}
-                quote={quoteAsset}
-                onSwitchDepth={() => setChartMode('DEPTH')}
-              />
-            )}
-          </div>
-        </VaultCard>
-
-        {/* Column 2: Order Book & Recent Trades */}
-        <VaultCard className="lg:col-span-3 p-3 space-y-2 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-1 border-b border-vault-border">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setBookTab('BOOK')}
-                className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
-                  bookTab === 'BOOK' ? 'bg-vault-elevated text-vault-text' : 'text-vault-text-tertiary hover:text-vault-text'
-                }`}
-              >
-                Order Book
-              </button>
-              <button
-                type="button"
-                onClick={() => setBookTab('TRADES')}
-                className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
-                  bookTab === 'TRADES' ? 'bg-vault-elevated text-vault-text' : 'text-vault-text-tertiary hover:text-vault-text'
-                }`}
-              >
-                Transaksi
-              </button>
+              )}
             </div>
-            {bookTab === 'BOOK' && (
-              <div className="flex items-center gap-0.5">
-                {([
-                  { id: 'BOTH', label: '≡' },
-                  { id: 'BIDS', label: 'B' },
-                  { id: 'ASKS', label: 'J' },
-                ] as const).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setBookSideFilter(f.id)}
-                    title={f.id === 'BOTH' ? 'Tampilkan beli & jual' : f.id === 'BIDS' ? 'Hanya order beli' : 'Hanya order jual'}
-                    className={`w-5 h-5 rounded text-[10px] font-bold cursor-pointer border ${
-                      bookSideFilter === f.id
-                        ? f.id === 'BIDS'
-                          ? 'bg-nem-teal-dark border-nem-teal/50 text-nem-teal'
-                          : f.id === 'ASKS'
-                            ? 'bg-vault-error-bg border-vault-error/50 text-vault-error'
-                            : 'bg-vault-elevated border-vault-border text-vault-text'
-                        : 'bg-transparent border-transparent text-vault-text-tertiary hover:text-vault-text'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            )}
+          </div>
+        </div>
+
+        {/* Column 2: Buku Pesanan | Perdagangan Pasar */}
+        <div className="lg:col-span-3 bg-[#12151B] border border-[#222731] rounded-lg flex flex-col overflow-hidden">
+          <div className="px-3 pt-2 border-b border-[#222731] flex items-center gap-4 text-xs">
+            <button
+              type="button"
+              onClick={() => setBookTab('BOOK')}
+              className={`pb-2 font-semibold border-b-2 cursor-pointer transition-colors ${
+                bookTab === 'BOOK' ? 'text-white border-[#00B578]' : 'text-slate-400 border-transparent hover:text-white'
+              }`}
+            >
+              Buku Pesanan
+            </button>
+            <button
+              type="button"
+              onClick={() => setBookTab('TRADES')}
+              className={`pb-2 font-semibold border-b-2 cursor-pointer transition-colors ${
+                bookTab === 'TRADES' ? 'text-white border-[#00B578]' : 'text-slate-400 border-transparent hover:text-white'
+              }`}
+            >
+              Perdagangan Pasar
+            </button>
           </div>
 
           {bookTab === 'BOOK' ? (
-            orderBookView ? (
-              <div className="space-y-1 text-[11px] font-mono tabular-nums flex-1 flex flex-col">
-                <div className="grid grid-cols-3 text-[10px] text-vault-text-tertiary px-1 pb-0.5">
-                  <span>Harga ({quoteAsset})</span>
-                  <span className="text-right">Jumlah</span>
-                  <span className="text-right">Total</span>
-                </div>
-
-                {/* Asks */}
-                {bookSideFilter !== 'BIDS' && (
-                  <div className="space-y-0.5">
-                    {orderBookView.asks.map((a, i) => {
-                      const pct = Math.min(100, (a.cum / orderBookView.maxCum) * 100);
-                      return (
-                        <button
-                          key={`a-${i}`}
-                          type="button"
-                          onClick={() => {
-                            setOrderType('LIMIT');
-                            const safeScale = tradeLimits?.priceScale ?? (a.price < 0.0001 ? 8 : 6);
-                            setPriceInput(formatMarketNumber(a.price, safeScale, 0));
-                          }}
-                          className="relative w-full grid grid-cols-3 px-1 py-[3px] rounded overflow-hidden hover:ring-1 hover:ring-vault-error/40 cursor-pointer text-left"
-                        >
-                          <span
-                            className="absolute right-0 top-0 bottom-0 bg-vault-error/15 pointer-events-none"
-                            style={{ width: `${pct.toFixed(1)}%` }}
-                          />
-                          <span className="relative text-vault-error font-semibold truncate">
-                            {formatMarketPrice(a.price, tradeLimits?.priceScale)}
-                          </span>
-                          <span className="relative text-right text-vault-text truncate">{formatMarketQty(a.qty)}</span>
-                          <span className="relative text-right text-vault-text-tertiary truncate">
-                            {formatMarketNumber(a.total, 1, 0)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Mid / Last Price & Spread Strip */}
-                <div className="my-1 py-1.5 px-2 rounded-lg bg-vault-surface border border-vault-border flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <span
-                      className={`text-sm font-bold tabular-nums ${
-                        ticker && Number(ticker.changePercent24h) < 0 ? 'text-vault-error' : 'text-nem-teal'
+            <div className="p-2.5 flex-1 flex flex-col space-y-1.5">
+              {/* Filter Icons + Tick Selector */}
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <div className="flex items-center gap-1">
+                  {([
+                    { id: 'BOTH' as const, title: 'Semua order' },
+                    { id: 'ASKS' as const, title: 'Hanya Jual' },
+                    { id: 'BIDS' as const, title: 'Hanya Beli' },
+                  ]).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setBookSideFilter(f.id)}
+                      title={f.title}
+                      className={`p-1 rounded border cursor-pointer ${
+                        bookSideFilter === f.id
+                          ? 'bg-[#1F2530] border-[#333B4B]'
+                          : 'bg-transparent border-transparent hover:bg-[#1B1F27]'
                       }`}
                     >
-                      {formatMarketPrice(orderBookView.referencePrice, tradeLimits?.priceScale)}
-                    </span>
-                  </div>
-                  <div className="text-right min-w-0">
-                    <div className="text-[10px] font-semibold text-vault-text-secondary tabular-nums">
-                      Spread {formatSpreadPercent(orderBookView.spreadPct)}
-                    </div>
-                  </div>
+                      <div className="w-3.5 h-3.5 flex flex-col justify-between">
+                        <span className={`h-[3px] rounded-xs w-full ${f.id === 'BIDS' ? 'bg-slate-600' : 'bg-[#E64855]'}`} />
+                        <span className={`h-[3px] rounded-xs w-full ${f.id === 'ASKS' ? 'bg-[#E64855]' : f.id === 'BIDS' ? 'bg-[#00B578]' : 'bg-slate-500'}`} />
+                        <span className={`h-[3px] rounded-xs w-full ${f.id === 'ASKS' ? 'bg-slate-600' : 'bg-[#00B578]'}`} />
+                      </div>
+                    </button>
+                  ))}
                 </div>
+                <select
+                  aria-label="Presisi harga"
+                  value={tickDecimals}
+                  onChange={(e) => setTickDecimals(Number(e.target.value))}
+                  className="bg-[#1B1F27] border border-[#2A313E] rounded px-1.5 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none"
+                >
+                  <option value={5}>0.00001</option>
+                  <option value={4}>0.0001</option>
+                  <option value={6}>0.000001</option>
+                  <option value={8}>0.00000001</option>
+                </select>
+              </div>
 
-                {/* Bids */}
-                {bookSideFilter !== 'ASKS' && (
-                  <div className="space-y-0.5">
-                    {orderBookView.bids.map((b, i) => {
-                      const pct = Math.min(100, (b.cum / orderBookView.maxCum) * 100);
-                      return (
-                        <button
-                          key={`b-${i}`}
-                          type="button"
-                          onClick={() => {
-                            setOrderType('LIMIT');
-                            const safeScale = tradeLimits?.priceScale ?? (b.price < 0.0001 ? 8 : 6);
-                            setPriceInput(formatMarketNumber(b.price, safeScale, 0));
-                          }}
-                          className="relative w-full grid grid-cols-3 px-1 py-[3px] rounded overflow-hidden hover:ring-1 hover:ring-nem-teal/40 cursor-pointer text-left"
-                        >
-                          <span
-                            className="absolute right-0 top-0 bottom-0 bg-nem-teal/15 pointer-events-none"
-                            style={{ width: `${pct.toFixed(1)}%` }}
-                          />
-                          <span className="relative text-nem-teal font-semibold truncate">
-                            {formatMarketPrice(b.price, tradeLimits?.priceScale)}
-                          </span>
-                          <span className="relative text-right text-vault-text truncate">{formatMarketQty(b.qty)}</span>
-                          <span className="relative text-right text-vault-text-tertiary truncate">
-                            {formatMarketNumber(b.total, 1, 0)}
-                          </span>
-                        </button>
-                      );
-                    })}
+              {orderBookView ? (
+                <div className="space-y-0.5 text-[11px] font-mono tabular-nums flex-1 flex flex-col">
+                  <div className="grid grid-cols-3 text-[10px] text-slate-500 pb-1">
+                    <span>Harga({quoteAsset})</span>
+                    <span className="text-right">Jumlah({baseAsset})</span>
+                    <span className="text-right">Total({quoteAsset})</span>
                   </div>
-                )}
 
-                {/* Buy/Sell Depth Ratio */}
-                {(() => {
-                  const totalDepth = orderBookView.totalBidQty + orderBookView.totalAskQty;
-                  const bidPct = totalDepth > 0 ? (orderBookView.totalBidQty / totalDepth) * 100 : 50;
-                  return (
-                    <div className="pt-1.5 mt-auto space-y-1">
-                      <div className="flex justify-between text-[10px]">
-                        <span className="text-nem-teal font-semibold">B {bidPct.toFixed(0)}%</span>
-                        <span className="text-vault-error font-semibold">J {(100 - bidPct).toFixed(0)}%</span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-vault-surface">
-                        <div className="bg-nem-teal h-full transition-all" style={{ width: `${bidPct.toFixed(1)}%` }} />
-                        <div className="bg-vault-error h-full flex-1" />
-                      </div>
+                  {/* Red Asks */}
+                  {bookSideFilter !== 'BIDS' && (
+                    <div className="space-y-[1px]">
+                      {orderBookView.asks.slice(-8).map((a, i) => {
+                        const pct = Math.min(100, (a.cum / orderBookView.maxCum) * 100);
+                        return (
+                          <button
+                            key={`a-${i}`}
+                            type="button"
+                            onClick={() => {
+                              setOrderType('LIMIT');
+                              setTicketTab('LIMIT');
+                              setPriceInput(formatMarketNumber(a.price, displayScale, 0));
+                            }}
+                            className="relative w-full grid grid-cols-3 px-1 py-[2.5px] overflow-hidden hover:bg-[#1B1F27] cursor-pointer text-left"
+                          >
+                            <span
+                              className="absolute right-0 top-0 bottom-0 bg-[#E64855]/16 pointer-events-none"
+                              style={{ width: `${pct.toFixed(1)}%` }}
+                            />
+                            <span className="relative text-[#E64855] font-semibold truncate">
+                              {formatMarketPrice(a.price, displayScale)}
+                            </span>
+                            <span className="relative text-right text-slate-100 truncate">{formatMarketQty(a.qty)}</span>
+                            <span className="relative text-right text-slate-400 truncate">
+                              {formatMarketNumber(a.total, 4, 2)}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  );
-                })()}
-              </div>
-            ) : (
-              <div className="text-xs text-vault-text-tertiary py-12 text-center">
-                {loadingMarket ? 'Memuat order book…' : 'Order book belum tersedia.'}
-              </div>
-            )
+                  )}
+
+                  {/* Center Live Price with Arrow & More */}
+                  <div className="my-1.5 py-1.5 px-1.5 rounded bg-[#0B0D11] border border-[#1E232D] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span
+                        className={`text-sm font-extrabold tabular-nums truncate ${
+                          pairIsDown ? 'text-[#E64855]' : 'text-[#00B578]'
+                        }`}
+                      >
+                        {formatMarketPrice(orderBookView.referencePrice, displayScale)}
+                      </span>
+                      {pairIsDown ? (
+                        <ArrowDownRight className="w-3.5 h-3.5 text-[#E64855] shrink-0" />
+                      ) : (
+                        <ArrowUpRight className="w-3.5 h-3.5 text-[#00B578] shrink-0" />
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setChartMode('DEPTH')}
+                      className="text-[10px] font-sans font-semibold text-[#00B578] hover:underline cursor-pointer shrink-0"
+                    >
+                      More
+                    </button>
+                  </div>
+
+                  {/* Green Bids */}
+                  {bookSideFilter !== 'ASKS' && (
+                    <div className="space-y-[1px]">
+                      {orderBookView.bids.slice(0, 8).map((b, i) => {
+                        const pct = Math.min(100, (b.cum / orderBookView.maxCum) * 100);
+                        return (
+                          <button
+                            key={`b-${i}`}
+                            type="button"
+                            onClick={() => {
+                              setOrderType('LIMIT');
+                              setTicketTab('LIMIT');
+                              setPriceInput(formatMarketNumber(b.price, displayScale, 0));
+                            }}
+                            className="relative w-full grid grid-cols-3 px-1 py-[2.5px] overflow-hidden hover:bg-[#1B1F27] cursor-pointer text-left"
+                          >
+                            <span
+                              className="absolute right-0 top-0 bottom-0 bg-[#00B578]/16 pointer-events-none"
+                              style={{ width: `${pct.toFixed(1)}%` }}
+                            />
+                            <span className="relative text-[#00B578] font-semibold truncate">
+                              {formatMarketPrice(b.price, displayScale)}
+                            </span>
+                            <span className="relative text-right text-slate-100 truncate">{formatMarketQty(b.qty)}</span>
+                            <span className="relative text-right text-slate-400 truncate">
+                              {formatMarketNumber(b.total, 4, 2)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Bid / Ask Ratio Bar */}
+                  {(() => {
+                    const totalDepth = orderBookView.totalBidQty + orderBookView.totalAskQty;
+                    const bidPct = totalDepth > 0 ? (orderBookView.totalBidQty / totalDepth) * 100 : 50;
+                    return (
+                      <div className="pt-2 mt-auto space-y-1">
+                        <div className="flex justify-between text-[10px]">
+                          <span className="text-[#00B578] font-semibold">B {bidPct.toFixed(0)}%</span>
+                          <span className="text-slate-500">Spread {formatSpreadPercent(orderBookView.spreadPct)}</span>
+                          <span className="text-[#E64855] font-semibold">J {(100 - bidPct).toFixed(0)}%</span>
+                        </div>
+                        <div className="h-1 w-full rounded-full overflow-hidden flex bg-[#1B1F27]">
+                          <div className="bg-[#00B578] h-full transition-all" style={{ width: `${bidPct.toFixed(1)}%` }} />
+                          <div className="bg-[#E64855] h-full flex-1" />
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500 py-14 text-center">
+                  {loadingMarket ? 'Memuat buku pesanan…' : 'Buku pesanan belum tersedia.'}
+                </div>
+              )}
+            </div>
           ) : trades.length > 0 ? (
-            <div className="max-h-[340px] overflow-y-auto text-[11px] font-mono tabular-nums">
-              <div className="grid grid-cols-3 text-[10px] text-vault-text-tertiary pb-1 border-b border-vault-border sticky top-0 bg-vault-card">
-                <span>Harga</span>
+            <div className="p-2.5 max-h-[380px] overflow-y-auto text-[11px] font-mono tabular-nums">
+              <div className="grid grid-cols-3 text-[10px] text-slate-500 pb-1 border-b border-[#1E232D] sticky top-0 bg-[#12151B]">
+                <span>Harga({quoteAsset})</span>
                 <span className="text-right">Jumlah</span>
                 <span className="text-right">Waktu</span>
               </div>
-              <div className="divide-y divide-vault-border/30">
-                {trades.slice(0, 25).map((t) => (
+              <div className="divide-y divide-[#1B2029]">
+                {trades.slice(0, 28).map((t) => (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => {
                       setOrderType('LIMIT');
-                      const safeScale = tradeLimits?.priceScale ?? (Number(t.price) < 0.0001 ? 8 : 6);
-                      setPriceInput(formatMarketNumber(Number(t.price), safeScale, 0));
+                      setTicketTab('LIMIT');
+                      setPriceInput(formatMarketNumber(Number(t.price), displayScale, 0));
                     }}
-                    className="w-full grid grid-cols-3 py-1 hover:bg-vault-elevated/60 cursor-pointer text-left"
-                    title="Klik untuk mengisi harga limit"
+                    className="w-full grid grid-cols-3 py-1 hover:bg-[#1B1F27] cursor-pointer text-left"
                   >
-                    <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
-                      {formatMarketPrice(t.price, tradeLimits?.priceScale)}
+                    <span className={t.side === 'BUY' ? 'text-[#00B578] font-semibold' : 'text-[#E64855] font-semibold'}>
+                      {formatMarketPrice(t.price, displayScale)}
                     </span>
-                    <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
-                    <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
+                    <span className="text-right text-slate-200">{formatMarketQty(t.quantity)}</span>
+                    <span className="text-right text-slate-500">{formatTradeTime(t.timeMs)}</span>
                   </button>
                 ))}
               </div>
             </div>
           ) : (
-            <div className="text-xs text-vault-text-tertiary py-12 text-center">
-              {loadingMarket ? 'Memuat transaksi…' : 'Belum ada data transaksi terbaru.'}
+            <div className="text-xs text-slate-500 py-14 text-center">
+              {loadingMarket ? 'Memuat transaksi pasar…' : 'Belum ada data transaksi terbaru.'}
             </div>
           )}
-        </VaultCard>
+        </div>
 
-        {/* Column 3: Spot Order Ticket (Always Visible Alongside Chart & Book) */}
-        <VaultCard className="lg:col-span-3 p-3 space-y-2.5 flex flex-col">
-          <div className="flex gap-1 p-1 bg-vault-elevated rounded-xl">
+        {/* Column 3: Poloniex Beli / Jual Order Ticket */}
+        <div className="lg:col-span-3 bg-[#12151B] border border-[#222731] rounded-lg p-3 flex flex-col space-y-3">
+          {/* Pill Segmented Toggle: Beli / Jual */}
+          <div className="grid grid-cols-2 bg-[#1B1F27] rounded-full p-0.5">
             <button
               type="button"
               onClick={() => setOrderSide('BUY')}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'text-vault-text-secondary hover:text-vault-text'
+              className={`py-2 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                orderSide === 'BUY' ? 'bg-[#00B578] text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
-              {s.buy}
+              Beli
             </button>
             <button
               type="button"
               onClick={() => setOrderSide('SELL')}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                orderSide === 'SELL' ? 'bg-vault-error text-white' : 'text-vault-text-secondary hover:text-vault-text'
+              className={`py-2 rounded-full text-xs font-bold cursor-pointer transition-colors ${
+                orderSide === 'SELL' ? 'bg-[#E64855] text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
-              {s.sell}
+              Jual
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              {(meta.supportsMarketWithoutPrice ? (['LIMIT', 'MARKET'] as const) : (['LIMIT'] as const)).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setOrderType(t)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                    orderType === t
-                      ? 'border-nem-cyan text-nem-cyan bg-nem-cyan-dark/40'
-                      : 'border-vault-border text-vault-text-secondary hover:text-vault-text'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-            {isConnected && (
-              <span className="text-[10px] font-mono text-vault-text-tertiary truncate">
-                {orderSide === 'BUY'
-                  ? `${formatMarketNumber(balances.find((b) => b.currency.toUpperCase() === quoteAsset)?.available || 0, 4, 0)} ${quoteAsset}`
-                  : `${formatMarketNumber(balances.find((b) => b.currency.toUpperCase() === baseAsset)?.available || 0, 4, 0)} ${baseAsset}`}
-              </span>
+          {/* Underline Tabs: Limit | Market | TP/SL */}
+          <div className="flex items-center gap-4 border-b border-[#222731] text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setTicketTab('LIMIT');
+                setOrderType('LIMIT');
+              }}
+              className={`pb-2 font-semibold border-b-2 cursor-pointer ${
+                ticketTab === 'LIMIT' ? 'text-white border-white' : 'text-slate-400 border-transparent hover:text-white'
+              }`}
+            >
+              Limit
+            </button>
+            {meta.supportsMarketWithoutPrice && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTicketTab('MARKET');
+                  setOrderType('MARKET');
+                }}
+                className={`pb-2 font-semibold border-b-2 cursor-pointer ${
+                  ticketTab === 'MARKET' ? 'text-white border-white' : 'text-slate-400 border-transparent hover:text-white'
+                }`}
+              >
+                Market
+              </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setTicketTab('TPSL');
+                setOrderType('LIMIT');
+              }}
+              className={`pb-2 font-semibold border-b-2 cursor-pointer ${
+                ticketTab === 'TPSL' ? 'text-white border-white' : 'text-slate-400 border-transparent hover:text-white'
+              }`}
+            >
+              TP/SL
+            </button>
           </div>
 
-          {!meta.supportsMarketWithoutPrice && (
-            <p className="text-[10px] text-vault-text-tertiary -mt-1">
-              {meta.label} hanya mendukung Limit Order via REST API.
-            </p>
+          {ticketTab === 'TPSL' && (
+            <div className="px-2.5 py-2 rounded-lg bg-[#1B1F27] border border-[#2A313E] text-[10px] text-slate-300 leading-relaxed">
+              Mode referensi TP/SL: pesanan akan dikirim sebagai Limit Order pada harga pemicu yang Anda isi.
+            </div>
           )}
 
+          {/* Price Input with Inline Unit Suffix */}
           {(orderType === 'LIMIT' || !meta.supportsMarketWithoutPrice) ? (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-vault-text-tertiary">
-                <span>Harga ({quoteAsset})</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetPrice =
-                      orderSide === 'BUY'
-                        ? orderBookView?.bestAsk || Number(ticker?.lastPrice || 0)
-                        : orderBookView?.bestBid || Number(ticker?.lastPrice || 0);
-                    if (targetPrice > 0) {
-                      const safeScale = tradeLimits?.priceScale ?? (targetPrice < 0.0001 ? 8 : 6);
-                      setPriceInput(formatMarketNumber(targetPrice, safeScale, 0));
-                    }
-                  }}
-                  className="text-[10px] font-semibold text-nem-cyan hover:underline cursor-pointer"
-                >
-                  Terbaik
-                </button>
-              </div>
+            <div className="relative">
               <input
                 type="text"
                 inputMode="decimal"
                 value={priceInput}
                 onChange={(e) => setPriceInput(e.target.value)}
-                placeholder={
-                  ticker
-                    ? formatMarketPrice(ticker.lastPrice, tradeLimits?.priceScale)
-                    : `0.00`
-                }
-                className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+                placeholder={ticker ? formatMarketPrice(ticker.lastPrice, displayScale) : 'Harga'}
+                className="w-full pl-3.5 pr-16 py-2.5 rounded-lg bg-[#1B1F27] border border-[#2A313E] text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00B578]"
               />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
+                {quoteAsset}
+              </span>
             </div>
           ) : (
-            <div className="px-3 py-2 rounded-xl bg-vault-surface border border-dashed border-vault-border text-xs text-vault-text-secondary">
-              Eksekusi otomatis pada harga pasar terbaik.
+            <div className="px-3.5 py-2.5 rounded-lg bg-[#1B1F27] border border-dashed border-[#2A313E] text-xs text-slate-400 flex items-center justify-between">
+              <span>Harga Pasar Terbaik</span>
+              <span className="font-semibold text-slate-300">{quoteAsset}</span>
             </div>
           )}
 
+          {/* Amount Input with Inline Unit Suffix */}
           {(() => {
             const isQuoteMarketBuy = meta.marketBuyUsesQuote && orderType === 'MARKET' && orderSide === 'BUY';
-            const scale = isQuoteMarketBuy ? tradeLimits?.amountScale ?? 2 : tradeLimits?.quantityScale ?? 6;
-            const minAmt = tradeLimits?.minAmount ?? 0;
-            const minQty = tradeLimits?.minQuantity ?? 0;
-            const cleanQty = Number(normalizeOrderDecimal(qtyInput, scale) || 0);
-            const cleanPrice = Number(normalizeOrderDecimal(priceInput, tradeLimits?.priceScale ?? 6) || 0);
-            const estTotal = orderType === 'LIMIT' && cleanQty > 0 && cleanPrice > 0 ? cleanQty * cleanPrice : 0;
-
+            const unitLabel = isQuoteMarketBuy ? quoteAsset : baseAsset;
             return (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-vault-text-tertiary">
-                  <span>{isQuoteMarketBuy ? `Total (${quoteAsset})` : `Jumlah (${baseAsset})`}</span>
-                  <span className="text-[10px]">
-                    {isQuoteMarketBuy
-                      ? minAmt > 0 ? `Min ${formatMarketNumber(minAmt, 2, 0)}` : `Maks ${scale} des.`
-                      : minQty > 0 ? `Min ${formatMarketNumber(minQty, 2, 0)}` : `Maks ${scale} des.`}
-                  </span>
-                </div>
+              <div className="relative">
                 <input
                   type="text"
                   inputMode="decimal"
                   value={qtyInput}
-                  onChange={(e) => setQtyInput(e.target.value)}
-                  placeholder={isQuoteMarketBuy ? `Nominal ${quoteAsset}` : `Jumlah ${baseAsset}`}
-                  className="w-full px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-sm font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+                  onChange={(e) => {
+                    setQtyInput(e.target.value);
+                    setSliderPct(0);
+                  }}
+                  placeholder={isQuoteMarketBuy ? 'Nominal' : 'Jumlah'}
+                  className="w-full pl-3.5 pr-16 py-2.5 rounded-lg bg-[#1B1F27] border border-[#2A313E] text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00B578]"
                 />
-
-                {/* Quick Percent Selector */}
-                <div className="grid grid-cols-4 gap-1">
-                  {[0.25, 0.5, 0.75, 1].map((pct) => (
-                    <button
-                      key={pct}
-                      type="button"
-                      onClick={() => applyQuickPercent(pct)}
-                      className="py-1 rounded-lg bg-vault-elevated border border-vault-border text-[10px] font-mono font-semibold text-vault-text-secondary hover:text-nem-teal hover:border-nem-teal/40 cursor-pointer"
-                    >
-                      {Math.round(pct * 100)}%
-                    </button>
-                  ))}
-                </div>
-
-                {isQuoteMarketBuy && (
-                  <p className="text-[10px] text-nem-gold leading-snug">
-                    Market Buy {meta.label} memakai nominal <strong>{quoteAsset}</strong>
-                    {minAmt > 0 ? ` (min. ${formatMarketNumber(minAmt, 2, 0)})` : ''}.
-                  </p>
-                )}
-
-                <div className="px-2.5 py-2 rounded-xl bg-vault-surface border border-vault-border flex items-center justify-between text-[11px] font-mono">
-                  <span className="text-vault-text-tertiary">Total Est.</span>
-                  <span className="text-vault-text font-semibold truncate">
-                    {estTotal > 0 ? `${formatMarketNumber(estTotal, 4, 1)} ${quoteAsset}` : `— ${quoteAsset}`}
-                  </span>
-                </div>
-                {estTotal > 0 && minAmt > 0 && estTotal < minAmt && (
-                  <p className="text-[10px] text-vault-error font-mono">
-                    Di bawah min. {formatMarketNumber(minAmt, 2, 0)} {quoteAsset}
-                  </p>
-                )}
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
+                  {unitLabel}
+                </span>
               </div>
             );
           })()}
 
-          <div className="mt-auto space-y-2 pt-1">
+          {/* Interactive 0% - 25% - 50% - 75% - 100% Slider */}
+          <div className="space-y-1.5 pt-0.5">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={25}
+              value={sliderPct}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setSliderPct(next);
+                if (next > 0) applyQuickPercent(next / 100);
+                else setQtyInput('');
+              }}
+              aria-label="Persentase saldo"
+              className="w-full h-1 rounded-full appearance-none bg-[#2A313E] accent-[#00B578] cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] font-mono text-slate-500">
+              {[0, 25, 50, 75, 100].map((mark) => (
+                <button
+                  key={mark}
+                  type="button"
+                  onClick={() => {
+                    setSliderPct(mark);
+                    if (mark > 0) applyQuickPercent(mark / 100);
+                    else setQtyInput('');
+                  }}
+                  className={`cursor-pointer hover:text-white ${sliderPct === mark ? 'text-white font-bold' : ''}`}
+                >
+                  {mark}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Total Input (Editable bidirectional) */}
+          <div className="relative">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={estTotalNum > 0 ? formatMarketNumber(estTotalNum, 4, 0) : ''}
+              onChange={(e) => {
+                const rawTotal = Number(normalizeOrderDecimal(e.target.value, 6) || 0);
+                if (rawTotal > 0 && effRefPrice > 0) {
+                  setQtyInput(formatMarketNumber(rawTotal / effRefPrice, tradeLimits?.quantityScale ?? 4, 0));
+                } else {
+                  setQtyInput('');
+                }
+              }}
+              placeholder="Total"
+              className="w-full pl-3.5 pr-16 py-2.5 rounded-lg bg-[#1B1F27] border border-[#2A313E] text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00B578]"
+            />
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
+              {quoteAsset}
+            </span>
+          </div>
+
+          {/* Summary Rows matching Poloniex */}
+          <div className="space-y-1.5 text-[11px] pt-1 border-t border-[#1E232D]">
+            <div className="flex items-center justify-between text-slate-400">
+              <span>Tersedia</span>
+              <span className="font-mono text-white">
+                {isConnected
+                  ? `${formatMarketNumber(activeAvail, 4, 0)} ${orderSide === 'BUY' ? quoteAsset : baseAsset}`
+                  : '--'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>{orderSide === 'BUY' ? 'Beli Maks.' : 'Jual Maks.'}</span>
+              <span className="font-mono text-slate-200">
+                {isConnected
+                  ? orderSide === 'BUY'
+                    ? maxBuyQty > 0
+                      ? `${formatMarketQty(maxBuyQty)} ${baseAsset}`
+                      : '--'
+                    : maxSellQuote > 0
+                      ? `${formatMarketNumber(maxSellQuote, 4, 0)} ${quoteAsset}`
+                      : '--'
+                  : '--'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>Perkiraan Biaya Trading</span>
+              <span className="font-mono text-slate-200">
+                {estFeeVal > 0 ? `${formatMarketNumber(estFeeVal, 5, 2)} ${quoteAsset}` : '--'}
+              </span>
+            </div>
+          </div>
+
+          {/* Primary Action Button */}
+          <div className="mt-auto pt-2 space-y-2">
             <button
               type="button"
               disabled={submitting}
               onClick={handleSubmitOrder}
-              className={`w-full py-2.5 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50 ${
-                orderSide === 'BUY' ? 'bg-nem-teal text-slate-950' : 'bg-vault-error text-white'
+              className={`w-full py-2.5 rounded-full font-bold text-xs cursor-pointer disabled:opacity-50 transition-opacity hover:opacity-95 ${
+                isConnected
+                  ? orderSide === 'BUY'
+                    ? 'bg-[#00B578] text-white'
+                    : 'bg-[#E64855] text-white'
+                  : 'bg-white text-slate-950'
               }`}
             >
               {isConnected
@@ -1835,17 +1986,60 @@ export const TradingScreen: React.FC = () => {
                   : `${orderSide === 'BUY' ? s.buy : s.sell} ${baseAsset}`
                 : `Hubungkan API ${meta.label}`}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setBottomTab('API')}
-              className="w-full py-1.5 rounded-lg bg-vault-surface border border-vault-border text-[10px] text-vault-text-secondary hover:text-vault-text flex items-center justify-between px-2.5 cursor-pointer"
-            >
-              <span className="truncate">{isConnected ? `API ${meta.label} Terhubung` : 'API Belum Terhubung'}</span>
-              <span className="font-mono text-nem-cyan shrink-0">IP / API →</span>
-            </button>
           </div>
-        </VaultCard>
+        </div>
+      </div>
+
+      {/* Bottom Live Connection & Quick Ticker Strip (Matches Poloniex Footer) */}
+      <div className="bg-[#12151B] border border-[#222731] rounded-lg px-3 py-1.5 flex items-center gap-4 text-[11px] overflow-x-auto">
+        <div className="flex items-center gap-1.5 shrink-0 pr-3 border-r border-[#222731]">
+          {connStatus === 'OFFLINE' ? (
+            <WifiOff className="w-3.5 h-3.5 text-[#E64855]" />
+          ) : (
+            <Wifi className={`w-3.5 h-3.5 ${connStatus === 'ONLINE' ? 'text-[#00B578]' : 'text-amber-400'}`} />
+          )}
+          <span
+            className={`font-semibold whitespace-nowrap ${
+              connStatus === 'ONLINE'
+                ? 'text-[#00B578]'
+                : connStatus === 'OFFLINE'
+                  ? 'text-[#E64855]'
+                  : 'text-amber-400'
+            }`}
+          >
+            {connStatus === 'ONLINE'
+              ? `Koneksi stabil${latencyMs > 0 ? ` · ${latencyMs}ms` : ''}`
+              : connStatus === 'COOLDOWN'
+                ? `Cooldown (${cooldownRemainingSec}d)`
+                : connStatus === 'OFFLINE'
+                  ? 'Offline'
+                  : 'Menghubungkan…'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-4 font-mono whitespace-nowrap">
+          {meta.quickPairs.map((p) => {
+            const isSel = symbol === p;
+            return (
+              <button
+                key={`strip-${p}`}
+                type="button"
+                onClick={() => handleSelectSymbol(p)}
+                className={`inline-flex items-center gap-1.5 cursor-pointer hover:text-white ${
+                  isSel ? 'text-white font-bold' : 'text-slate-400'
+                }`}
+              >
+                <span>{p.replace('_', '/')}</span>
+                {isSel && ticker && (
+                  <span className={pairIsDown ? 'text-[#E64855]' : 'text-[#00B578]'}>
+                    {pairChangeNum >= 0 ? '+' : ''}
+                    {formatMarketNumber(pairChangeNum, 2, 2)}%
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Bottom Tabbed Account & Market Panel (Matches Standard Exchange Terminals) */}
