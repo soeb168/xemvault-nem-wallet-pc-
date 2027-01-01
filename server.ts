@@ -19,7 +19,7 @@ const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? 
 const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
 const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '2.4.0';
+const SERVER_VERSION = '2.5.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
@@ -769,7 +769,12 @@ async function startServer() {
       }
       const targetIps = await resolvePublicIps(parsedTarget.hostname);
       const startMs = Date.now();
-      const timeoutMs = apiPath.startsWith('/heartbeat') || apiPath.startsWith('/chain/height') ? 4000 : 7500;
+      const timeoutMs =
+        apiPath.startsWith('/heartbeat') || apiPath.startsWith('/chain/height')
+          ? 3800
+          : apiPath.startsWith('/account/transfers') || apiPath.startsWith('/account/unconfirmedTransactions')
+            ? 5500
+            : 7000;
       const canRetryNis = upperMethod === 'GET';
       const maxNisAttempts = canRetryNis ? Math.min(2, Math.max(1, targetIps.length + 1)) : 1;
       let upstream: PinnedHttpResult | null = null;
@@ -842,7 +847,8 @@ async function startServer() {
   ];
 
   app.get('/api/nodes/discover', async (req, res) => {
-    const network = String(req.query.network || 'MAINNET').toUpperCase() === 'TESTNET' ? 'TESTNET' : 'MAINNET';
+    const rawNet = typeof req.query.network === 'string' ? req.query.network : 'MAINNET';
+    const network = rawNet.toUpperCase() === 'TESTNET' ? 'TESTNET' : 'MAINNET';
     const discovered = new Map<
       string,
       { url: string; name: string; region: string; network: string; isTls: boolean; source: string }
@@ -1321,8 +1327,10 @@ async function startServer() {
   };
 
   app.get('/api/update/check', async (req, res) => {
+    const checkStartMs = Date.now();
+    const rawCurrentVersion = typeof req.query.currentVersion === 'string' ? req.query.currentVersion : SERVER_VERSION;
     const currentVersion =
-      String(req.query.currentVersion || SERVER_VERSION)
+      rawCurrentVersion
         .replace(/^v/i, '')
         .replace(/[^0-9A-Za-z._-]/g, '')
         .slice(0, 32) || SERVER_VERSION;
@@ -1330,7 +1338,14 @@ async function startServer() {
     const now = Date.now();
 
     if (!forceRefresh && updateReleaseCache && now < updateReleaseCache.expiresAtMs) {
-      res.json({ ...updateReleaseCache.data, cached: true, stale: false });
+      const cachedBytes = Buffer.byteLength(JSON.stringify(updateReleaseCache.data), 'utf8');
+      res.json({
+        ...updateReleaseCache.data,
+        cached: true,
+        stale: false,
+        responseTimeMs: Math.max(1, Date.now() - checkStartMs),
+        payloadBytes: cachedBytes,
+      });
       return;
     }
 
@@ -1347,6 +1362,7 @@ async function startServer() {
       );
 
       let parsedRaw: Record<string, unknown> | null = null;
+      let rawPayloadBytes = 0;
       if (resp.status === 404) {
         const listResp = await fetchWithTimeout(
           `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=1`,
@@ -1355,13 +1371,14 @@ async function startServer() {
         );
         if (listResp.ok) {
           const listText = await readTextLimited(listResp, 250_000);
+          rawPayloadBytes = Buffer.byteLength(listText, 'utf8');
           const list = JSON.parse(listText) as unknown;
           if (Array.isArray(list) && list.length > 0 && isPlainObject(list[0])) {
             parsedRaw = list[0];
           }
         }
         if (!parsedRaw) {
-          res.json({
+          const payload = {
             tag_name: `v${SERVER_VERSION}`,
             name: `XemVault v${SERVER_VERSION}`,
             body: 'Anda sedang menjalankan rilis resmi terbaru XemVault.',
@@ -1372,12 +1389,21 @@ async function startServer() {
             noReleaseYet: true,
             cached: false,
             stale: false,
-          });
+            responseTimeMs: Math.max(1, Date.now() - checkStartMs),
+          };
+          res.json({ ...payload, payloadBytes: Buffer.byteLength(JSON.stringify(payload), 'utf8') });
           return;
         }
       } else if (!resp.ok) {
         if (updateReleaseCache && now < updateReleaseCache.staleUntilMs) {
-          res.json({ ...updateReleaseCache.data, cached: true, stale: true });
+          const cachedBytes = Buffer.byteLength(JSON.stringify(updateReleaseCache.data), 'utf8');
+          res.json({
+            ...updateReleaseCache.data,
+            cached: true,
+            stale: true,
+            responseTimeMs: Math.max(1, Date.now() - checkStartMs),
+            payloadBytes: cachedBytes,
+          });
           return;
         }
         const msg =
@@ -1388,6 +1414,7 @@ async function startServer() {
         return;
       } else {
         const rawText = await readTextLimited(resp, 250_000);
+        rawPayloadBytes = Buffer.byteLength(rawText, 'utf8');
         const obj = JSON.parse(rawText) as unknown;
         if (isPlainObject(obj)) {
           parsedRaw = obj;
@@ -1396,7 +1423,14 @@ async function startServer() {
 
       if (!parsedRaw || typeof parsedRaw.tag_name !== 'string' || !parsedRaw.tag_name.trim()) {
         if (updateReleaseCache && now < updateReleaseCache.staleUntilMs) {
-          res.json({ ...updateReleaseCache.data, cached: true, stale: true });
+          const cachedBytes = Buffer.byteLength(JSON.stringify(updateReleaseCache.data), 'utf8');
+          res.json({
+            ...updateReleaseCache.data,
+            cached: true,
+            stale: true,
+            responseTimeMs: Math.max(1, Date.now() - checkStartMs),
+            payloadBytes: cachedBytes,
+          });
           return;
         }
         res.status(502).json({ error: 'Format data rilis GitHub tidak valid.' });
@@ -1409,10 +1443,23 @@ async function startServer() {
         expiresAtMs: now + 2 * 60_000,
         staleUntilMs: now + 24 * 60 * 60_000,
       };
-      res.json({ ...sanitized, cached: false, stale: false });
+      res.json({
+        ...sanitized,
+        cached: false,
+        stale: false,
+        responseTimeMs: Math.max(1, Date.now() - checkStartMs),
+        payloadBytes: rawPayloadBytes || Buffer.byteLength(JSON.stringify(sanitized), 'utf8'),
+      });
     } catch (err) {
       if (updateReleaseCache && now < updateReleaseCache.staleUntilMs) {
-        res.json({ ...updateReleaseCache.data, cached: true, stale: true });
+        const cachedBytes = Buffer.byteLength(JSON.stringify(updateReleaseCache.data), 'utf8');
+        res.json({
+          ...updateReleaseCache.data,
+          cached: true,
+          stale: true,
+          responseTimeMs: Math.max(1, Date.now() - checkStartMs),
+          payloadBytes: cachedBytes,
+        });
         return;
       }
       res.status(502).json({ error: err instanceof Error ? err.message : 'Server pembaruan tidak dapat dijangkau' });

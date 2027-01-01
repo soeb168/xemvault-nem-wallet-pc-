@@ -16,7 +16,7 @@ import {
   FileSignature,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
-import type { NemNetworkId, PostQuantumBackupBundle, WalletAccountEntity } from '../core/types.ts';
+import { APP_VERSION, type NemNetworkId, type PostQuantumBackupBundle, type WalletAccountEntity } from '../core/types.ts';
 import { QuantumVaultEngine, type QuantumOwnershipProof } from '../core/security/quantumVaultEngine.ts';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
@@ -404,7 +404,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
           <div className="flex items-start gap-2.5 min-w-0">
             <FileText className="w-5 h-5 text-nem-cyan shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-bold text-vault-text">Laporan Uji Pra-Build (.exe) & Malware · v2.4.0</p>
+              <p className="text-sm font-bold text-vault-text">Laporan Uji Pra-Build (.exe) & Malware · v{APP_VERSION}</p>
               <p className="text-xs text-vault-text-secondary">
                 Seluruh uji otomatis lulus (Ed25519, ML-KEM-1024, ML-DSA-65, Cadangan Pulih Kuantum V2, BIP-39, PBKDF2, QR, keamanan proxy, 6 Bursa termasuk Poloniex, & Electron EXE). Transaksi on-chain NEM NIS1 memakai Ed25519-Keccak sesuai protokol jaringan NEM.
               </p>

@@ -79,11 +79,58 @@ function classifyReleaseAsset(fileName: string): UpdateAssetPlatform {
 export async function checkLatestGithubRelease(
   currentVersion: string,
   forceRefresh = false,
+  onProgress?: (info: { bytesReceived: number; totalBytes: number; elapsedMs: number; speedBps: number; stage: 'connect' | 'download' | 'verify' }) => void,
 ): Promise<AppUpdateCheckResult> {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const elapsedNow = () =>
+    Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs));
+
+  onProgress?.({ bytesReceived: 0, totalBytes: 0, elapsedMs: 0, speedBps: 0, stage: 'connect' });
+
   const params = new URLSearchParams({ currentVersion });
   if (forceRefresh) params.set('refresh', '1');
-  const resp = await fetch(`/api/update/check?${params.toString()}`);
-  const json = (await resp.json()) as {
+  const resp = await fetch(`/api/update/check?${params.toString()}`, { cache: 'no-store' });
+
+  const contentLengthHeader = Number(resp.headers.get('content-length') || 0);
+  let totalBytes = Number.isFinite(contentLengthHeader) && contentLengthHeader > 0 ? contentLengthHeader : 0;
+  let bytesReceived = 0;
+  let rawText = '';
+
+  if (resp.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        bytesReceived += value.byteLength;
+        rawText += decoder.decode(value, { stream: true });
+        const el = elapsedNow();
+        onProgress?.({
+          bytesReceived,
+          totalBytes: Math.max(totalBytes, bytesReceived),
+          elapsedMs: el,
+          speedBps: Math.round((bytesReceived * 1000) / Math.max(1, el)),
+          stage: 'download',
+        });
+      }
+    }
+    rawText += decoder.decode();
+  } else {
+    rawText = await resp.text();
+    bytesReceived = new TextEncoder().encode(rawText).byteLength;
+  }
+
+  const verifyElapsed = elapsedNow();
+  onProgress?.({
+    bytesReceived,
+    totalBytes: Math.max(totalBytes, bytesReceived),
+    elapsedMs: verifyElapsed,
+    speedBps: Math.round((bytesReceived * 1000) / Math.max(1, verifyElapsed)),
+    stage: 'verify',
+  });
+
+  const json = JSON.parse(rawText || '{}') as {
     tag_name?: string;
     name?: string;
     body?: string;
@@ -93,6 +140,8 @@ export async function checkLatestGithubRelease(
     stale?: boolean;
     noReleaseYet?: boolean;
     upToDate?: boolean;
+    responseTimeMs?: number;
+    payloadBytes?: number;
     assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
     error?: string;
   };
@@ -172,6 +221,8 @@ export async function checkLatestGithubRelease(
     upToDate: Boolean(json.upToDate) || !hasUpdate,
     hasUpdate,
     checkedAtMs: Date.now(),
+    responseTimeMs: Math.max(elapsedNow(), json.responseTimeMs || 0),
+    payloadBytes: Math.max(bytesReceived, json.payloadBytes || 0),
   };
 }
 

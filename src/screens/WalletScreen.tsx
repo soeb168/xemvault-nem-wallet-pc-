@@ -55,10 +55,23 @@ export const WalletScreen: React.FC<{
   const [contactName, setContactName] = useState('');
   const [contactAddr, setContactAddr] = useState('');
   const [contactNote, setContactNote] = useState('');
+  const [txFilter, setTxFilter] = useState<'ALL' | 'IN' | 'OUT' | 'PENDING' | 'FAILED'>('ALL');
+  const [txQuery, setTxQuery] = useState('');
+  const [txLimit, setTxLimit] = useState(15);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  React.useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const isScanning = v.syncStatus.kind === 'scanning';
   const isOnline = v.isBrowserOnline && Boolean(v.activeNode?.online);
   const pendingCount = v.transactions.filter((t) => t.status === 'SENDING' || t.status === 'PENDING').length;
+  const inCount = v.transactions.filter((t) => t.direction === 'IN').length;
+  const outCount = v.transactions.filter((t) => t.direction === 'OUT' || t.direction === 'SELF').length;
+  const failedCount = v.transactions.filter((t) => t.status === 'FAILED').length;
+  const lastSyncAgoSec = v.lastActivitySyncMs > 0 ? Math.max(0, Math.floor((nowTick - v.lastActivitySyncMs) / 1000)) : -1;
   const wallet = v.activeWallet;
   const currency = v.preferences.fiatCurrencyCode;
   const unitPrice = priceInCurrency(v.market, currency);
@@ -470,7 +483,7 @@ export const WalletScreen: React.FC<{
                   : 'bg-vault-error-bg border-vault-error/35 text-vault-error'
               }`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-nem-teal' : 'bg-vault-error'}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-nem-teal animate-pulse' : 'bg-vault-error'}`} />
               {isOnline ? 'Live Online' : 'Offline'}
             </span>
             {pendingCount > 0 && (
@@ -479,17 +492,23 @@ export const WalletScreen: React.FC<{
                 {pendingCount} Menunggu
               </span>
             )}
+            {lastSyncAgoSec >= 0 && (
+              <span className="text-[10px] font-mono text-vault-text-tertiary">
+                {lastSyncAgoSec <= 1 ? 'Baru saja' : `${lastSyncAgoSec} dtk lalu`}
+                {v.activitySyncLatencyMs > 0 ? ` · ${v.activitySyncLatencyMs}ms` : ''}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={v.syncStatus.kind === 'scanning'}
-              onClick={() => void v.scanNodesAndSync(false)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-vault-card border border-vault-border text-[11px] font-semibold text-nem-teal hover:bg-vault-elevated cursor-pointer disabled:opacity-50"
-              title="Cek status transaksi on-chain terbaru"
+              disabled={v.isRefreshingActivity}
+              onClick={() => void v.refreshActivityNow(false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-vault-card border border-vault-border text-[11px] font-semibold text-nem-teal hover:bg-vault-elevated cursor-pointer disabled:opacity-50"
+              title="Cek cepat transaksi on-chain terbaru di node aktif"
             >
-              <RefreshCw className={`w-3 h-3 ${v.syncStatus.kind === 'scanning' ? 'animate-spin' : ''}`} />
-              <span>Cek Status</span>
+              <RefreshCw className={`w-3 h-3 ${v.isRefreshingActivity ? 'animate-spin' : ''}`} />
+              <span>{v.isRefreshingActivity ? 'Memuat…' : 'Cek Cepat'}</span>
             </button>
             <button
               type="button"
@@ -501,16 +520,103 @@ export const WalletScreen: React.FC<{
           </div>
         </div>
 
+        {/* Thin non-jumping live refresh indicator */}
+        {v.isRefreshingActivity && (
+          <div className="h-1 w-full rounded-full bg-vault-elevated overflow-hidden">
+            <div className="h-full w-2/3 bg-nem-teal rounded-full animate-pulse" />
+          </div>
+        )}
+
+        {/* Instant Filter Tabs & Compact Search */}
+        {v.transactions.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {(
+                [
+                  { id: 'ALL', label: `Semua (${v.transactions.length})` },
+                  { id: 'IN', label: `Masuk (${inCount})` },
+                  { id: 'OUT', label: `Keluar (${outCount})` },
+                  ...(pendingCount > 0 ? [{ id: 'PENDING', label: `Menunggu (${pendingCount})` }] : []),
+                  ...(failedCount > 0 ? [{ id: 'FAILED', label: `Gagal (${failedCount})` }] : []),
+                ] as Array<{ id: 'ALL' | 'IN' | 'OUT' | 'PENDING' | 'FAILED'; label: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setTxFilter(tab.id);
+                    setTxLimit(15);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border whitespace-nowrap transition-colors cursor-pointer ${
+                    txFilter === tab.id
+                      ? 'bg-nem-teal text-slate-950 border-nem-teal'
+                      : 'bg-vault-card text-vault-text-secondary border-vault-border hover:bg-vault-elevated'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative flex-1 sm:max-w-xs sm:ml-auto">
+              <Search className="w-3.5 h-3.5 text-vault-text-tertiary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                value={txQuery}
+                onChange={(e) => {
+                  setTxQuery(e.target.value);
+                  setTxLimit(15);
+                }}
+                placeholder="Cari alamat, hash, pesan…"
+                aria-label="Cari aktivitas on-chain"
+                className="w-full pl-8 pr-3 py-1 rounded-lg bg-vault-card border border-vault-border text-[11px] text-vault-text focus:outline-none focus:border-nem-teal"
+              />
+            </div>
+          </div>
+        )}
+
         {v.transactions.length === 0 ? (
           <VaultCard className="text-center py-8 space-y-1">
             <div className="text-sm font-medium text-vault-text">Belum ada transaksi tercatat</div>
             <p className="text-xs text-vault-text-tertiary">
-              {wallet ? 'Tekan Sinkron untuk mengambil riwayat terbaru dari node NIS1.' : 'Tambahkan wallet untuk memantau aktivitas on-chain.'}
+              {wallet ? 'Tekan Cek Cepat atau Sinkron untuk mengambil riwayat terbaru dari node NIS1.' : 'Tambahkan wallet untuk memantau aktivitas on-chain.'}
             </p>
           </VaultCard>
-        ) : (
+        ) : (() => {
+          const q = txQuery.trim().toLowerCase();
+          const filteredTxs = v.transactions.filter((tx) => {
+            if (txFilter === 'IN' && tx.direction !== 'IN') return false;
+            if (txFilter === 'OUT' && tx.direction !== 'OUT' && tx.direction !== 'SELF') return false;
+            if (txFilter === 'PENDING' && tx.status !== 'PENDING' && tx.status !== 'SENDING') return false;
+            if (txFilter === 'FAILED' && tx.status !== 'FAILED') return false;
+            if (!q) return true;
+            const savedCp = findContactByAddress(tx.counterparty);
+            return (
+              tx.txHash.toLowerCase().includes(q) ||
+              tx.counterparty.toLowerCase().includes(q) ||
+              (tx.message || '').toLowerCase().includes(q) ||
+              (savedCp?.name || '').toLowerCase().includes(q)
+            );
+          });
+          if (filteredTxs.length === 0) {
+            return (
+              <VaultCard className="text-center py-6 space-y-1">
+                <div className="text-xs font-semibold text-vault-text">Tidak ada transaksi sesuai filter</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTxFilter('ALL');
+                    setTxQuery('');
+                  }}
+                  className="text-[11px] font-semibold text-nem-teal hover:underline cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              </VaultCard>
+            );
+          }
+          const visibleTxs = filteredTxs.slice(0, txLimit);
+          return (
           <div className="space-y-2">
-            {v.transactions.slice(0, 30).map((tx) => {
+            {visibleTxs.map((tx) => {
               const isIn = tx.direction === 'IN';
               const txStatus = tx.status || 'CONFIRMED';
               const isSending = txStatus === 'SENDING';
@@ -643,8 +749,18 @@ export const WalletScreen: React.FC<{
                 </div>
               );
             })}
+            {filteredTxs.length > txLimit && (
+              <button
+                type="button"
+                onClick={() => setTxLimit((n) => n + 20)}
+                className="w-full py-2 rounded-xl bg-vault-card border border-vault-border text-xs font-semibold text-nem-cyan hover:bg-vault-elevated cursor-pointer"
+              >
+                Tampilkan lebih banyak ({filteredTxs.length - txLimit} lainnya)
+              </button>
+            )}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Modals */}

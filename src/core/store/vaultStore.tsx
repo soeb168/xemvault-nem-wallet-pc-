@@ -17,6 +17,8 @@ import {
   type ThemeMode,
   type TransactionEntity,
   type TransactionStatus,
+  type UpdateProcessStep,
+  type UpdateProgressSnapshot,
   type VaultPreferences,
   type WalletAccountEntity,
 } from '../types.ts';
@@ -212,8 +214,12 @@ interface VaultContextValue {
   auditProgress: { completed: number; total: number; currentLabel: string; percent: number } | null;
   isBroadcasting: boolean;
   isCheckingUpdate: boolean;
+  updateProgress: UpdateProgressSnapshot | null;
   updateInfo: AppUpdateCheckResult | null;
   updateError: string | null;
+  isRefreshingActivity: boolean;
+  lastActivitySyncMs: number;
+  activitySyncLatencyMs: number;
   toastMessage: string | null;
   isHydrated: boolean;
   isBrowserOnline: boolean;
@@ -227,6 +233,7 @@ interface VaultContextValue {
 
   // Actions
   scanNodesAndSync: (silent?: boolean) => Promise<void>;
+  refreshActivityNow: (silent?: boolean) => Promise<void>;
   discoverNodesFromNemscan: () => Promise<void>;
   refreshMarketPrices: (silent?: boolean) => Promise<void>;
   selectNetwork: (network: NemNetworkId) => void;
@@ -314,8 +321,12 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   } | null>(null);
   const auditRunIdRef = useRef(0);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressSnapshot | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [isRefreshingActivity, setIsRefreshingActivity] = useState(false);
+  const [lastActivitySyncMs, setLastActivitySyncMs] = useState(0);
+  const [activitySyncLatencyMs, setActivitySyncLatencyMs] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -337,6 +348,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const integrityBlockedRef = useRef(false);
   const seenTxHashesRef = useRef<Map<string, Set<string>>>(new Map());
   const scanInFlightRef = useRef(false);
+  const activityInFlightRef = useRef(false);
   const heartbeatInFlightRef = useRef(false);
 
   // Bind Web Audio auto-unlock once on user interaction
@@ -542,6 +554,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return Math.abs((a.nemTimestamp || 0) - (b.nemTimestamp || 0)) <= 120;
     };
 
+    const syncStartMs = Date.now();
     try {
       const [accRes, txList, unconfirmedList, harvList] = await Promise.all([
         NemNisClient.getAccount(nodeUrl, wallet.address),
@@ -549,6 +562,9 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         NemNisClient.getUnconfirmedTransactions(nodeUrl, wallet.address).catch(() => []),
         NemNisClient.getHarvests(nodeUrl, wallet.address).catch(() => []),
       ]);
+      const syncLatency = Math.max(1, Date.now() - syncStartMs);
+      setLastActivitySyncMs(Date.now());
+      setActivitySyncLatencyMs(syncLatency);
 
       const updatedWallet: WalletAccountEntity = {
         ...wallet,
@@ -774,6 +790,41 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
   }, [emitToast]);
+
+  const refreshActivityNow = useCallback(
+    async (silent = false) => {
+      if (activityInFlightRef.current) return;
+      const current = stateRef.current;
+      const targetNet = current.preferences.selectedNetwork;
+      const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
+      if (!wallet) {
+        if (!silent) emitToast('Tambahkan wallet terlebih dahulu untuk mengecek aktivitas on-chain.');
+        return;
+      }
+      const candidates = current.nodes
+        .filter((n) => n.network === targetNet)
+        .sort((a, b) => {
+          if (a.url === current.preferences.activeNodeUrl && a.online) return -1;
+          if (b.url === current.preferences.activeNodeUrl && b.online) return 1;
+          if (a.online !== b.online) return Number(b.online) - Number(a.online);
+          if (a.isTls !== b.isTls) return Number(b.isTls) - Number(a.isTls);
+          return a.latencyMs - b.latencyMs;
+        });
+      const nodeUrl = candidates[0]?.url || current.preferences.activeNodeUrl;
+      if (!nodeUrl) return;
+
+      activityInFlightRef.current = true;
+      setIsRefreshingActivity(true);
+      try {
+        await syncWalletFromNode(nodeUrl, wallet, true);
+        if (!silent) emitToast('Aktivitas on-chain diperbarui');
+      } finally {
+        activityInFlightRef.current = false;
+        setIsRefreshingActivity(false);
+      }
+    },
+    [emitToast, syncWalletFromNode],
+  );
 
   const scanNodesAndSync = useCallback(
     async (silent = false) => {
@@ -1990,11 +2041,128 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const checkForAppUpdate = useCallback(
     async (silent = false, forceRefresh = false) => {
+      const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const getElapsed = () =>
+        Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs));
+
+      const makeSteps = (
+        activeIndex: number,
+        overrides: Partial<Record<string, Partial<UpdateProcessStep>>> = {},
+      ): UpdateProcessStep[] => {
+        const base: Array<{ id: string; label: string }> = [
+          { id: 'connect', label: 'Menghubungi server rilis resmi (TLS)' },
+          { id: 'download', label: 'Mengunduh metadata rilis & paket' },
+          { id: 'verify', label: 'Memverifikasi versi, URL & checksum' },
+        ];
+        return base.map((item, idx) => {
+          const status: UpdateProcessStep['status'] =
+            idx < activeIndex ? 'done' : idx === activeIndex ? 'active' : 'pending';
+          return { ...item, status, ...overrides[item.id] };
+        });
+      };
+
       setIsCheckingUpdate(true);
       setUpdateError(null);
+      setUpdateProgress({
+        phase: 'checking',
+        percent: 12,
+        elapsedMs: 0,
+        bytesReceived: 0,
+        totalBytes: 0,
+        speedBps: 0,
+        currentLabel: 'Menghubungi server rilis resmi…',
+        steps: makeSteps(0),
+      });
+
+      const tickTimer = window.setInterval(() => {
+        setUpdateProgress((prev) => {
+          if (!prev || prev.phase !== 'checking') return prev;
+          const elapsed = getElapsed();
+          const smoothPct = Math.min(88, Math.max(prev.percent, Math.round(12 + Math.min(72, elapsed / 45))));
+          return { ...prev, elapsedMs: elapsed, percent: smoothPct };
+        });
+      }, 100);
+
       try {
-        const res = await checkLatestGithubRelease(APP_VERSION, forceRefresh);
+        const res = await checkLatestGithubRelease(APP_VERSION, forceRefresh, (info) => {
+          setUpdateProgress((prev) => {
+            if (!prev) return prev;
+            if (info.stage === 'connect') {
+              return {
+                ...prev,
+                elapsedMs: info.elapsedMs,
+                percent: Math.max(prev.percent, 18),
+                currentLabel: 'Menghubungi server rilis resmi…',
+                steps: makeSteps(0),
+              };
+            }
+            if (info.stage === 'download') {
+              return {
+                ...prev,
+                elapsedMs: info.elapsedMs,
+                bytesReceived: info.bytesReceived,
+                totalBytes: info.totalBytes,
+                speedBps: info.speedBps,
+                percent: Math.max(prev.percent, 62),
+                currentLabel: `Menerima data rilis (${info.bytesReceived} B)…`,
+                steps: makeSteps(1, {
+                  connect: { status: 'done', detail: 'TLS terhubung' },
+                  download: {
+                    status: 'active',
+                    detail: `${info.bytesReceived} B diterima`,
+                    durationMs: info.elapsedMs,
+                  },
+                }),
+              };
+            }
+            return {
+              ...prev,
+              elapsedMs: info.elapsedMs,
+              bytesReceived: info.bytesReceived,
+              totalBytes: info.totalBytes,
+              speedBps: info.speedBps,
+              percent: Math.max(prev.percent, 90),
+              currentLabel: 'Memverifikasi integritas & perbandingan versi…',
+              steps: makeSteps(2, {
+                connect: { status: 'done', detail: 'TLS terhubung' },
+                download: {
+                  status: 'done',
+                  detail: `${info.bytesReceived} B`,
+                  durationMs: info.elapsedMs,
+                },
+                verify: { status: 'active', detail: `v${APP_VERSION} vs rilis terbaru` },
+              }),
+            };
+          });
+        });
+
+        window.clearInterval(tickTimer);
+        const totalElapsed = Math.max(getElapsed(), res.responseTimeMs || 0);
+        const totalBytes = res.payloadBytes || 0;
+        const speedBps = Math.round((totalBytes * 1000) / Math.max(1, totalElapsed));
+
         setUpdateInfo(res);
+        setUpdateProgress({
+          phase: 'done',
+          percent: 100,
+          elapsedMs: totalElapsed,
+          bytesReceived: totalBytes,
+          totalBytes,
+          speedBps,
+          currentLabel: res.hasUpdate
+            ? `Update v${res.latestVersion} siap dipasang`
+            : `Sudah versi terbaru (v${res.latestVersion})`,
+          steps: [
+            { id: 'connect', label: 'Menghubungi server rilis resmi (TLS)', status: 'done', detail: res.cached ? 'Cache cepat' : 'Langsung' },
+            { id: 'download', label: 'Mengunduh metadata rilis & paket', status: 'done', detail: `${totalBytes} B`, durationMs: totalElapsed },
+            {
+              id: 'verify',
+              label: 'Memverifikasi versi, URL & checksum',
+              status: 'done',
+              detail: res.hasUpdate ? `Baru: v${res.latestVersion}` : `Terbaru: v${res.latestVersion}`,
+            },
+          ],
+        });
         if (!silent) {
           emitToast(
             res.hasUpdate
@@ -2003,10 +2171,27 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           );
         }
       } catch (err) {
+        window.clearInterval(tickTimer);
         const msg = err instanceof Error ? err.message : 'Gagal memeriksa update';
+        const totalElapsed = getElapsed();
         setUpdateError(msg);
+        setUpdateProgress({
+          phase: 'error',
+          percent: 100,
+          elapsedMs: totalElapsed,
+          bytesReceived: 0,
+          totalBytes: 0,
+          speedBps: 0,
+          currentLabel: msg,
+          steps: [
+            { id: 'connect', label: 'Menghubungi server rilis resmi (TLS)', status: 'error', detail: 'Gagal', durationMs: totalElapsed },
+            { id: 'download', label: 'Mengunduh metadata rilis & paket', status: 'pending' },
+            { id: 'verify', label: 'Memverifikasi versi, URL & checksum', status: 'pending' },
+          ],
+        });
         if (!silent) emitToast(msg);
       } finally {
+        window.clearInterval(tickTimer);
         setIsCheckingUpdate(false);
       }
     },
@@ -2193,7 +2378,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.clearInterval(timer);
   }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode, syncPayoutRulesNow, scanNodesAndSync]);
 
-  // Fast confirmation polling (every 6s) while any transaction for the active wallet is PENDING or SENDING
+  // Fast confirmation & live On-Chain Activity polling:
+  // 4s when a transaction is PENDING/SENDING, 12s while tab is visible & online
   const hasPendingTx = useMemo(
     () =>
       Boolean(
@@ -2205,19 +2391,22 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [activeWallet, state.transactions],
   );
   useEffect(() => {
-    if (!isHydrated || !hasPendingTx) return;
+    if (!isHydrated) return;
+    const pollMs = hasPendingTx ? 4_000 : 12_000;
     const timer = window.setInterval(() => {
+      if (document.hidden || activityInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       const current = stateRef.current;
       const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
       const node =
         current.nodes.find((n) => n.url === current.preferences.activeNodeUrl && n.online) ||
         current.nodes.find((n) => n.network === current.preferences.selectedNetwork && n.online);
       if (wallet && node) {
-        void syncWalletFromNode(node.url, wallet);
+        void refreshActivityNow(true);
       }
-    }, 6_000);
+    }, pollMs);
     return () => window.clearInterval(timer);
-  }, [isHydrated, hasPendingTx, syncWalletFromNode]);
+  }, [isHydrated, hasPendingTx, refreshActivityNow]);
 
   const value: VaultContextValue = {
     preferences: state.preferences,
@@ -2237,8 +2426,12 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     auditProgress,
     isBroadcasting,
     isCheckingUpdate,
+    updateProgress,
     updateInfo,
     updateError,
+    isRefreshingActivity,
+    lastActivitySyncMs,
+    activitySyncLatencyMs,
     toastMessage,
     isHydrated,
     isBrowserOnline,
@@ -2250,6 +2443,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     dismissFailedTransaction,
     wipeAllLocalData,
     scanNodesAndSync,
+    refreshActivityNow,
     discoverNodesFromNemscan,
     refreshMarketPrices,
     selectNetwork,

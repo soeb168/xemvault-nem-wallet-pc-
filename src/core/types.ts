@@ -207,6 +207,25 @@ export interface AppUpdateAsset {
   recommended?: boolean;
 }
 
+export interface UpdateProcessStep {
+  id: string;
+  label: string;
+  status: 'pending' | 'active' | 'done' | 'error';
+  detail?: string;
+  durationMs?: number;
+}
+
+export interface UpdateProgressSnapshot {
+  phase: 'idle' | 'checking' | 'applying' | 'done' | 'error';
+  percent: number;
+  elapsedMs: number;
+  bytesReceived: number;
+  totalBytes: number;
+  speedBps: number;
+  currentLabel: string;
+  steps: UpdateProcessStep[];
+}
+
 export interface AppUpdateCheckResult {
   currentVersion: string;
   latestVersion: string;
@@ -223,6 +242,8 @@ export interface AppUpdateCheckResult {
   upToDate?: boolean;
   hasUpdate: boolean;
   checkedAtMs: number;
+  responseTimeMs?: number;
+  payloadBytes?: number;
 }
 
 export interface PostQuantumBackupBundle {
@@ -374,7 +395,7 @@ export const NEM_DEFAULT_TESTNET_URL = 'https://ntn1.dusanjp.com:7891';
 export const DEFAULT_SERVICE_FEE_ADDRESS = 'NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD';
 export const DEFAULT_CONTACT_SHEET_URL =
   'https://script.google.com/macros/s/AKfycbx8utZHcrumpcbcWhCGluszqYVmyXkENH5dqcggQSuskunt119GmAWRHldKMiu3r8T4/exec';
-export const APP_VERSION = '2.4.0';
+export const APP_VERSION = '2.5.0';
 
 export const NEM_SEED_NODES: SeedNode[] = [
   { name: 'nem09.symbol-node.com (SSL)', url: NEM_DEFAULT_MAINNET_URL, region: 'nemscan.io • TLS', network: 'MAINNET', isDefaultSeed: true },

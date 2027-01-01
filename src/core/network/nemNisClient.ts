@@ -27,13 +27,34 @@ interface ProxyResponse<T = unknown> {
   error?: string;
 }
 
-async function nisProxy<T>(baseUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<ProxyResponse<T>> {
-  const resp = await fetch('/api/nis/proxy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ baseUrl: baseUrl.replace(/\/+$/, ''), path, method, body }),
-  });
-  return (await resp.json()) as ProxyResponse<T>;
+async function nisProxy<T>(
+  baseUrl: string,
+  path: string,
+  method: 'GET' | 'POST' = 'GET',
+  body?: unknown,
+  timeoutMs = 7000,
+): Promise<ProxyResponse<T>> {
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch('/api/nis/proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl: baseUrl.replace(/\/+$/, ''), path, method, body }),
+      signal: ctrl.signal,
+    });
+    return (await resp.json()) as ProxyResponse<T>;
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      status: 0,
+      latencyMs: timeoutMs,
+      error: isAbort ? 'Timeout koneksi node' : err instanceof Error ? err.message : 'Node tidak terjangkau',
+    };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
 }
 
 export function formatNisRejection(rawMessage?: string | null, code = 0): string {

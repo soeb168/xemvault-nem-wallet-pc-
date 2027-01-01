@@ -497,12 +497,12 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
               </div>
               <button
                 type="button"
-                disabled={isScanning}
-                onClick={() => void v.scanNodesAndSync(false)}
+                disabled={v.isRefreshingActivity}
+                onClick={() => void v.refreshActivityNow(false)}
                 className="inline-flex items-center gap-1 text-[11px] font-semibold text-nem-cyan hover:underline disabled:opacity-50 cursor-pointer"
               >
-                <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
-                <span>Segarkan</span>
+                <RefreshCw className={`w-3 h-3 ${v.isRefreshingActivity ? 'animate-spin' : ''}`} />
+                <span>{v.isRefreshingActivity ? 'Memuat…' : 'Cek Cepat'}</span>
               </button>
             </div>
 
