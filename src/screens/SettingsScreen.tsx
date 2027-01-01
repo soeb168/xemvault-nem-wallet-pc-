@@ -22,7 +22,10 @@ import {
   HardDrive,
   Volume2,
   Download,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
+import { WalletLockManager } from '../core/security/walletLockManager.ts';
 import { TxSoundNotifier } from '../core/audio/txSoundNotifier.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { APP_VERSION, type LayoutWidth, type ThemeMode } from '../core/types.ts';
@@ -69,9 +72,35 @@ export const SettingsScreen: React.FC<{
 
   // Lock form
   const [lockTab, setLockTab] = useState<'PASSWORD' | 'PATTERN'>('PASSWORD');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [currentPattern, setCurrentPattern] = useState<number[]>([]);
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [newPattern, setNewPattern] = useState<number[]>([]);
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
   const [lockError, setLockError] = useState('');
+  const [lockSaving, setLockSaving] = useState(false);
+  const [lockFailedAttempts, setLockFailedAttempts] = useState(0);
+  const [lockCooldownUntilMs, setLockCooldownUntilMs] = useState(0);
+
+  const hasExistingPassword = Boolean(preferences.lockPasswordHash && preferences.lockPasswordSalt);
+  const hasExistingPattern = Boolean(preferences.lockPatternHash && preferences.lockPatternSalt);
+  const isLockActive = preferences.walletLockEnabled && (hasExistingPassword || hasExistingPattern);
+  const activeLockIsPattern =
+    preferences.walletLockType === 'PATTERN' ? hasExistingPattern : !hasExistingPassword && hasExistingPattern;
+
+  const resetLockForm = () => {
+    setCurrentPassword('');
+    setCurrentPattern([]);
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setNewPattern([]);
+    setShowCurrentPw(false);
+    setShowNewPw(false);
+    setLockError('');
+    setLockSaving(false);
+  };
 
   // Contact book form
   const [cName, setCName] = useState('');
@@ -117,26 +146,114 @@ export const SettingsScreen: React.FC<{
     );
   }, [allCurrencies, search]);
 
+  const getCurrentSecretForVerify = (): string =>
+    activeLockIsPattern ? WalletLockManager.encodePattern(currentPattern) : currentPassword;
+
+  const registerLockFailure = (message: string) => {
+    const nextFail = lockFailedAttempts + 1;
+    if (nextFail >= 5) {
+      setLockCooldownUntilMs(Date.now() + 30_000);
+      setLockFailedAttempts(0);
+      setLockError('Terlalu banyak percobaan gagal. Tunggu 30 detik sebelum mencoba lagi.');
+    } else {
+      setLockFailedAttempts(nextFail);
+      setLockError(message);
+    }
+    setCurrentPattern([]);
+  };
+
   const handleSaveLock = async () => {
+    const now = Date.now();
+    if (lockCooldownUntilMs > now) {
+      const waitSec = Math.ceil((lockCooldownUntilMs - now) / 1000);
+      setLockError(`Terlalu banyak percobaan gagal. Coba lagi dalam ${waitSec} detik.`);
+      return;
+    }
     setLockError('');
+
+    const currentSecret = isLockActive ? getCurrentSecretForVerify() : undefined;
+    if (isLockActive && !currentSecret?.trim()) {
+      setLockError(
+        activeLockIsPattern
+          ? 'Konfirmasi pola lama wajib diisi terlebih dahulu.'
+          : 'Konfirmasi password lama wajib diisi terlebih dahulu.',
+      );
+      return;
+    }
+
     if (lockTab === 'PASSWORD') {
-      const res = await enablePasswordLock(newPassword);
-      if (res.ok) {
-        emitToast(res.message);
-        setNewPassword('');
-        setModal(null);
-      } else {
-        setLockError(res.message);
+      if (newPassword !== confirmNewPassword) {
+        setLockError('Konfirmasi password baru tidak cocok.');
+        return;
+      }
+      setLockSaving(true);
+      try {
+        const res = await enablePasswordLock(newPassword, currentSecret);
+        if (res.ok) {
+          setLockFailedAttempts(0);
+          setLockCooldownUntilMs(0);
+          emitToast(res.message);
+          resetLockForm();
+          setModal(null);
+        } else if (res.message.toLowerCase().includes('lama')) {
+          registerLockFailure(res.message);
+        } else {
+          setLockError(res.message);
+        }
+      } finally {
+        setLockSaving(false);
       }
     } else {
-      const res = await enablePatternLock(newPattern);
+      setLockSaving(true);
+      try {
+        const res = await enablePatternLock(newPattern, currentSecret);
+        if (res.ok) {
+          setLockFailedAttempts(0);
+          setLockCooldownUntilMs(0);
+          emitToast(res.message);
+          resetLockForm();
+          setModal(null);
+        } else if (res.message.toLowerCase().includes('lama')) {
+          registerLockFailure(res.message);
+        } else {
+          setLockError(res.message);
+        }
+      } finally {
+        setLockSaving(false);
+      }
+    }
+  };
+
+  const handleDisableLock = async () => {
+    const now = Date.now();
+    if (lockCooldownUntilMs > now) {
+      const waitSec = Math.ceil((lockCooldownUntilMs - now) / 1000);
+      setLockError(`Terlalu banyak percobaan gagal. Coba lagi dalam ${waitSec} detik.`);
+      return;
+    }
+    setLockError('');
+    const currentSecret = isLockActive ? getCurrentSecretForVerify() : undefined;
+    if (isLockActive && !currentSecret?.trim()) {
+      setLockError(
+        activeLockIsPattern
+          ? 'Konfirmasi pola lama wajib diisi untuk menonaktifkan kunci.'
+          : 'Konfirmasi password lama wajib diisi untuk menonaktifkan kunci.',
+      );
+      return;
+    }
+    setLockSaving(true);
+    try {
+      const res = await disableWalletLock(currentSecret);
       if (res.ok) {
-        emitToast(res.message);
-        setNewPattern([]);
+        setLockFailedAttempts(0);
+        setLockCooldownUntilMs(0);
+        resetLockForm();
         setModal(null);
       } else {
-        setLockError(res.message);
+        registerLockFailure(res.message);
       }
+    } finally {
+      setLockSaving(false);
     }
   };
 
@@ -342,7 +459,8 @@ export const SettingsScreen: React.FC<{
 
         <VaultCard
           onClick={() => {
-            setLockError('');
+            resetLockForm();
+            setLockTab(activeLockIsPattern ? 'PATTERN' : 'PASSWORD');
             setModal('lock');
           }}
         >
@@ -725,9 +843,55 @@ export const SettingsScreen: React.FC<{
         open={modal === 'lock'}
         title="Pengaturan Kunci Aplikasi"
         subtitle="Password di-hash dengan PBKDF2-HMAC-SHA256 (100.000 iterasi)."
-        onClose={() => setModal(null)}
+        onClose={() => {
+          resetLockForm();
+          setModal(null);
+        }}
       >
         <div className="space-y-4">
+          {isLockActive && (
+            <div className="p-3 rounded-xl bg-nem-gold-dark/25 border border-nem-gold/40 space-y-2.5">
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold text-nem-gold flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>
+                    Wajib Konfirmasi {activeLockIsPattern ? 'Pola Lama' : 'Password Lama'}
+                  </span>
+                </p>
+                <p className="text-[11px] text-vault-text-secondary">
+                  Demi keamanan, verifikasi {activeLockIsPattern ? 'pola' : 'password'} saat ini wajib sebelum membuat
+                  password baru, mengganti metode kunci, atau menonaktifkan kunci.
+                </p>
+              </div>
+              {activeLockIsPattern ? (
+                <PatternGrid
+                  selected={currentPattern}
+                  onChange={setCurrentPattern}
+                  disabled={lockSaving}
+                />
+              ) : (
+                <div className="relative">
+                  <input
+                    type={showCurrentPw ? 'text' : 'password'}
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Masukkan password lama Anda…"
+                    autoComplete="current-password"
+                    className="w-full pl-3 pr-10 py-2.5 rounded-xl bg-vault-bg border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-gold"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPw((s) => !s)}
+                    className="p-1.5 text-vault-text-tertiary hover:text-vault-text absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                    aria-label={showCurrentPw ? 'Sembunyikan password lama' : 'Tampilkan password lama'}
+                  >
+                    {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             {(['PASSWORD', 'PATTERN'] as const).map((tab) => (
               <button
@@ -737,37 +901,63 @@ export const SettingsScreen: React.FC<{
                   setLockTab(tab);
                   setLockError('');
                 }}
-                className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
                   lockTab === tab
                     ? 'bg-nem-teal text-slate-950 border-nem-teal'
                     : 'bg-vault-card text-vault-text-secondary border-vault-border'
                 }`}
               >
-                {tab === 'PASSWORD' ? 'Password' : 'Pola 3×3'}
+                {tab === 'PASSWORD' ? 'Password Baru' : 'Pola 3×3 Baru'}
               </button>
             ))}
           </div>
 
           {lockTab === 'PASSWORD' ? (
-            <div className="space-y-1.5">
-              <label className="text-xs text-vault-text-secondary block">Password Baru (min. 6 karakter)</label>
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Masukkan password kuat…"
-                className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
-              />
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-xs text-vault-text-secondary block">Password Baru (min. 6 karakter)</label>
+                <div className="relative">
+                  <input
+                    type={showNewPw ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Masukkan password kuat…"
+                    autoComplete="new-password"
+                    className="w-full pl-3 pr-10 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPw((s) => !s)}
+                    className="p-1.5 text-vault-text-tertiary hover:text-vault-text absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                    aria-label={showNewPw ? 'Sembunyikan password baru' : 'Tampilkan password baru'}
+                  >
+                    {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs text-vault-text-secondary block">Ulangi Password Baru</label>
+                <input
+                  type={showNewPw ? 'text' : 'password'}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Ketik ulang password baru…"
+                  autoComplete="new-password"
+                  className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+                />
+              </div>
             </div>
           ) : (
             <div className="space-y-2">
               <p className="text-xs text-vault-text-secondary text-center">Pilih minimal 4 titik berurutan:</p>
-              <PatternGrid selected={newPattern} onChange={setNewPattern} />
+              <PatternGrid selected={newPattern} onChange={setNewPattern} disabled={lockSaving} />
             </div>
           )}
 
           {lockError && (
-            <div className="p-3 rounded-xl bg-vault-error-bg text-vault-error text-xs">{lockError}</div>
+            <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
+              {lockError}
+            </div>
           )}
 
           <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-vault-card border border-vault-border cursor-pointer">
@@ -785,15 +975,13 @@ export const SettingsScreen: React.FC<{
             />
           </label>
 
-          <div className="flex items-center justify-between gap-2 pt-2">
-            {preferences.walletLockEnabled ? (
+          <div className="flex items-center justify-between gap-2 pt-2 flex-wrap">
+            {isLockActive ? (
               <button
                 type="button"
-                onClick={() => {
-                  disableWalletLock();
-                  setModal(null);
-                }}
-                className="px-3.5 py-2.5 rounded-xl bg-vault-error-bg text-vault-error text-xs font-semibold cursor-pointer"
+                disabled={lockSaving || (activeLockIsPattern ? currentPattern.length < 4 : !currentPassword)}
+                onClick={() => void handleDisableLock()}
+                className="px-3.5 py-2.5 rounded-xl bg-vault-error-bg text-vault-error text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 Nonaktifkan Kunci
               </button>
@@ -802,10 +990,17 @@ export const SettingsScreen: React.FC<{
             )}
             <button
               type="button"
+              disabled={
+                lockSaving ||
+                (isLockActive && (activeLockIsPattern ? currentPattern.length < 4 : !currentPassword)) ||
+                (lockTab === 'PASSWORD'
+                  ? newPassword.length < 6 || confirmNewPassword.length === 0
+                  : newPattern.length < 4)
+              }
               onClick={() => void handleSaveLock()}
-              className="px-4 py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
             >
-              Simpan Kunci
+              {lockSaving ? 'Memverifikasi…' : 'Simpan Kunci'}
             </button>
           </div>
         </div>

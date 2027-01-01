@@ -209,6 +209,7 @@ interface VaultContextValue {
   market: MarketState;
   auditReport: SecurityAuditReport | null;
   isAuditing: boolean;
+  auditProgress: { completed: number; total: number; currentLabel: string; percent: number } | null;
   isBroadcasting: boolean;
   isCheckingUpdate: boolean;
   updateInfo: AppUpdateCheckResult | null;
@@ -288,9 +289,9 @@ interface VaultContextValue {
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (code: string) => void;
   setFiatCurrency: (code: string) => void;
-  enablePasswordLock: (password: string) => Promise<{ ok: boolean; message: string }>;
-  enablePatternLock: (dots: number[]) => Promise<{ ok: boolean; message: string }>;
-  disableWalletLock: () => void;
+  enablePasswordLock: (password: string, currentSecret?: string) => Promise<{ ok: boolean; message: string }>;
+  enablePatternLock: (dots: number[], currentSecret?: string) => Promise<{ ok: boolean; message: string }>;
+  disableWalletLock: (currentSecret?: string) => Promise<{ ok: boolean; message: string }>;
   checkForAppUpdate: (silent?: boolean, forceRefresh?: boolean) => Promise<void>;
 }
 
@@ -305,6 +306,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [auditReport, setAuditReport] = useState<SecurityAuditReport | null>(null);
   const [isAuditing, setIsAuditing] = useState(false);
+  const [auditProgress, setAuditProgress] = useState<{
+    completed: number;
+    total: number;
+    currentLabel: string;
+    percent: number;
+  } | null>(null);
+  const auditRunIdRef = useRef(0);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -1773,7 +1781,14 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const runDeepSecurityAudit = useCallback(
     async (silent = false) => {
+      const runId = ++auditRunIdRef.current;
       setIsAuditing(true);
+      setAuditProgress({
+        completed: 0,
+        total: 12,
+        currentLabel: 'Memulai pemindaian keamanan…',
+        percent: 5,
+      });
       try {
         const current = stateRef.current;
         const report = await WalletSecurityAuditor.runDeepAudit(
@@ -1781,12 +1796,31 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           current.nodes,
           current.wallets,
           activeNode,
+          (progress) => {
+            if (auditRunIdRef.current !== runId) return;
+            const percent = Math.min(100, Math.max(5, Math.round((progress.completed / Math.max(1, progress.total)) * 100)));
+            setAuditReport(progress.partialReport);
+            setAuditProgress({
+              completed: progress.completed,
+              total: progress.total,
+              currentLabel: progress.currentLabel,
+              percent,
+            });
+          },
         );
-        setAuditReport(report);
-        if (!silent) emitToast(`Audit selesai — Skor ${report.score}/100`);
+        if (auditRunIdRef.current === runId) {
+          setAuditReport(report);
+          if (!silent) {
+            const elapsedSec = ((report.durationMs ?? 0) / 1000).toFixed(2);
+            emitToast(`Audit selesai dalam ${elapsedSec}d — Skor ${report.score}/100`);
+          }
+        }
         return report;
       } finally {
-        setIsAuditing(false);
+        if (auditRunIdRef.current === runId) {
+          setIsAuditing(false);
+          setAuditProgress(null);
+        }
       }
     },
     [activeNode, emitToast],
@@ -1848,31 +1882,82 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [updatePrefs]);
   const setFiatCurrency = useCallback((code: string) => updatePrefs({ fiatCurrencyCode: code.toUpperCase() }), [updatePrefs]);
 
-  const enablePasswordLock = useCallback(async (password: string) => {
+  const verifyCurrentLockIfEnabled = useCallback(async (currentSecret?: string): Promise<{ ok: boolean; message?: string }> => {
+    const p = stateRef.current.preferences;
+    const hasPasswordLock = Boolean(p.lockPasswordHash && p.lockPasswordSalt);
+    const hasPatternLock = Boolean(p.lockPatternHash && p.lockPatternSalt);
+    const lockActive = p.walletLockEnabled && (hasPasswordLock || hasPatternLock);
+    if (!lockActive) return { ok: true };
+
+    const activeIsPattern = p.walletLockType === 'PATTERN' ? hasPatternLock : !hasPasswordLock && hasPatternLock;
+    const secret = (currentSecret || '').trim();
+    if (!secret) {
+      return {
+        ok: false,
+        message: activeIsPattern
+          ? 'Konfirmasi pola lama terlebih dahulu sebelum mengubah atau menonaktifkan kunci.'
+          : 'Konfirmasi password lama terlebih dahulu sebelum membuat password baru atau mengubah kunci.',
+      };
+    }
+
+    const matched = activeIsPattern
+      ? await WalletLockManager.verifySecret(secret, p.lockPatternHash, p.lockPatternSalt)
+      : await WalletLockManager.verifySecret(currentSecret || '', p.lockPasswordHash, p.lockPasswordSalt);
+
+    if (!matched) {
+      return {
+        ok: false,
+        message: activeIsPattern
+          ? 'Pola lama tidak cocok. Perubahan kunci dibatalkan.'
+          : 'Password lama salah. Perubahan kunci dibatalkan.',
+      };
+    }
+    return { ok: true };
+  }, []);
+
+  const enablePasswordLock = useCallback(async (password: string, currentSecret?: string) => {
     try {
+      const checkOld = await verifyCurrentLockIfEnabled(currentSecret);
+      if (!checkOld.ok) {
+        return { ok: false, message: checkOld.message || 'Konfirmasi kunci lama wajib dilakukan.' };
+      }
       WalletLockManager.validatePasswordStrength(password);
       const hashed = await WalletLockManager.hashSecret(password);
+      const isChanging = stateRef.current.preferences.walletLockEnabled;
       updatePrefs({
         walletLockEnabled: true,
         walletLockType: 'PASSWORD',
         lockPasswordHash: hashed.hashBase64,
         lockPasswordSalt: hashed.saltBase64,
+        lockPatternHash: '',
+        lockPatternSalt: '',
         lockBiometricEnabled: false,
         lockBiometricCredId: '',
       });
-      return { ok: true, message: 'Kunci Password aktif (PBKDF2-HMAC-SHA256 100k iterasi)' };
+      return {
+        ok: true,
+        message: isChanging
+          ? 'Password baru berhasil disimpan (PBKDF2-HMAC-SHA256 100k iterasi)'
+          : 'Kunci Password aktif (PBKDF2-HMAC-SHA256 100k iterasi)',
+      };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengaktifkan password' };
     }
-  }, [updatePrefs]);
+  }, [updatePrefs, verifyCurrentLockIfEnabled]);
 
-  const enablePatternLock = useCallback(async (dots: number[]) => {
+  const enablePatternLock = useCallback(async (dots: number[], currentSecret?: string) => {
     try {
+      const checkOld = await verifyCurrentLockIfEnabled(currentSecret);
+      if (!checkOld.ok) {
+        return { ok: false, message: checkOld.message || 'Konfirmasi kunci lama wajib dilakukan.' };
+      }
       const encoded = WalletLockManager.validatePattern(dots);
       const hashed = await WalletLockManager.hashSecret(encoded);
       updatePrefs({
         walletLockEnabled: true,
         walletLockType: 'PATTERN',
+        lockPasswordHash: '',
+        lockPasswordSalt: '',
         lockPatternHash: hashed.hashBase64,
         lockPatternSalt: hashed.saltBase64,
         lockBiometricEnabled: false,
@@ -1882,9 +1967,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengaktifkan pola' };
     }
-  }, [updatePrefs]);
+  }, [updatePrefs, verifyCurrentLockIfEnabled]);
 
-  const disableWalletLock = useCallback(() => {
+  const disableWalletLock = useCallback(async (currentSecret?: string) => {
+    const checkOld = await verifyCurrentLockIfEnabled(currentSecret);
+    if (!checkOld.ok) {
+      return { ok: false, message: checkOld.message || 'Konfirmasi kunci lama wajib dilakukan.' };
+    }
     updatePrefs({
       walletLockEnabled: false,
       walletLockType: 'NONE',
@@ -1896,7 +1985,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lockBiometricCredId: '',
     });
     emitToast('Kunci aplikasi dinonaktifkan');
-  }, [emitToast, updatePrefs]);
+    return { ok: true, message: 'Kunci aplikasi dinonaktifkan' };
+  }, [emitToast, updatePrefs, verifyCurrentLockIfEnabled]);
 
   const checkForAppUpdate = useCallback(
     async (silent = false, forceRefresh = false) => {
@@ -2144,6 +2234,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     market,
     auditReport,
     isAuditing,
+    auditProgress,
     isBroadcasting,
     isCheckingUpdate,
     updateInfo,

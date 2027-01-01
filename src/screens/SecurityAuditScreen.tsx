@@ -25,6 +25,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
   const {
     auditReport,
     isAuditing,
+    auditProgress,
     wallets,
     activeWallet,
     runDeepSecurityAudit,
@@ -34,6 +35,8 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
     addWalletWithSecurity,
     emitToast,
   } = useVault();
+
+  const [severityFilter, setSeverityFilter] = useState<'ALL' | 'PASS' | 'WARN' | 'FAIL'>('ALL');
 
   const [pqBundle, setPqBundle] = useState<PostQuantumBackupBundle | null>(null);
   const [pqTarget, setPqTarget] = useState<WalletAccountEntity | null>(null);
@@ -67,8 +70,8 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
   } | null>(null);
 
   useEffect(() => {
-    if (!auditReport) void runDeepSecurityAudit(true);
-  }, [auditReport, runDeepSecurityAudit]);
+    if (!auditReport && !isAuditing) void runDeepSecurityAudit(true);
+  }, [auditReport, isAuditing, runDeepSecurityAudit]);
 
   const handleOpenPqBackup = (wallet: WalletAccountEntity) => {
     setPqTarget(wallet);
@@ -253,7 +256,7 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
                 type="button"
                 disabled={isAuditing}
                 onClick={() => void runDeepSecurityAudit(false)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-nem-teal text-slate-950 font-semibold text-xs hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
                 <span>{isAuditing ? 'Menguji…' : 'Uji Ulang'}</span>
@@ -263,21 +266,44 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
         </div>
       </div>
 
+      {/* Live Progressive Audit Bar */}
+      {isAuditing && auditProgress && (
+        <VaultCard className="border-nem-teal/40 bg-nem-teal-dark/15 py-3">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-nem-teal flex items-center gap-1.5 min-w-0">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">{auditProgress.currentLabel}</span>
+              </span>
+              <span className="font-mono font-bold text-vault-text tabular-nums shrink-0">
+                {auditProgress.completed}/{auditProgress.total} · {auditProgress.percent}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-vault-elevated overflow-hidden">
+              <div
+                className="h-full bg-nem-teal rounded-full transition-all duration-200 ease-out"
+                style={{ width: `${auditProgress.percent}%` }}
+              />
+            </div>
+          </div>
+        </VaultCard>
+      )}
+
       {/* Score Overview — Large static safe emblem */}
       <VaultCard className={isAuditSafe ? 'border-nem-teal/40' : 'border-vault-error/40'}>
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-5 py-2">
-          <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 sm:gap-5 py-2">
+          <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-5 text-center sm:text-left">
             <div
-              className={`w-24 h-24 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center shrink-0 border-2 ${
+              className={`w-20 h-20 sm:w-28 sm:h-28 rounded-3xl flex items-center justify-center shrink-0 border-2 transition-colors ${
                 isAuditSafe
                   ? 'bg-nem-teal-dark border-nem-teal/50 text-nem-teal shadow-lg shadow-nem-teal/15'
                   : 'bg-vault-error-bg border-vault-error/50 text-vault-error'
               }`}
             >
               {isAuditSafe ? (
-                <ShieldCheck className="w-16 h-16 sm:w-20 sm:h-20 stroke-[1.75]" />
+                <ShieldCheck className="w-12 h-12 sm:w-20 sm:h-20 stroke-[1.75]" />
               ) : (
-                <ShieldAlert className="w-16 h-16 sm:w-20 sm:h-20 stroke-[1.75]" />
+                <ShieldAlert className="w-12 h-12 sm:w-20 sm:h-20 stroke-[1.75]" />
               )}
             </div>
             <div className="space-y-1.5">
@@ -288,7 +314,9 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
               >
                 {auditReport
                   ? isAuditSafe
-                    ? 'AMAN & TERLINDUNGI'
+                    ? isAuditing
+                      ? 'MEMINDAI LANGSUNG…'
+                      : 'AMAN & TERLINDUNGI'
                     : 'PERLU PEMERIKSAAN'
                   : 'MEMERIKSA SISTEM…'}
               </p>
@@ -299,14 +327,23 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
                 <span className="text-sm text-vault-text-tertiary">/ 100</span>
               </div>
               {auditReport && (
-                <p className="text-xs text-vault-text-secondary">
-                  {auditReport.passCount} lolos • {auditReport.warnCount} saran • {auditReport.failCount} gagal
-                </p>
+                <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap text-xs text-vault-text-secondary">
+                  <span>
+                    {auditReport.passCount} lolos • {auditReport.warnCount} saran • {auditReport.failCount} gagal
+                  </span>
+                  {typeof auditReport.durationMs === 'number' && !isAuditing && (
+                    <span className="px-2 py-0.5 rounded-md bg-vault-elevated border border-vault-border font-mono text-[10px] text-nem-cyan tabular-nums">
+                      {auditReport.durationMs < 1000
+                        ? `${auditReport.durationMs}ms`
+                        : `${(auditReport.durationMs / 1000).toFixed(2)}d`}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden sm:flex items-center gap-2 shrink-0">
             <img
               src="/assets/xem_vault_icon_256.png"
               alt="XemVault"
@@ -448,33 +485,79 @@ export const SecurityAuditScreen: React.FC<{ onBack: () => void }> = ({ onBack }
 
       {/* Detailed Audit Checks */}
       <div className="space-y-2.5">
-        <p className="text-xs font-semibold uppercase tracking-wider text-vault-text-tertiary px-1">
-          Hasil Pemeriksaan ({auditReport?.checks.length ?? 0})
-        </p>
-        {auditReport?.checks.map((chk) => {
-          const isPass = chk.severity === 'PASS';
-          const isWarn = chk.severity === 'WARN';
-          const Icon = isPass ? CheckCircle2 : isWarn ? AlertTriangle : XCircle;
-          const color = isPass ? 'text-nem-teal' : isWarn ? 'text-nem-gold' : 'text-vault-error';
+        <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+          <p className="text-xs font-semibold uppercase tracking-wider text-vault-text-tertiary">
+            Hasil Pemeriksaan ({auditReport?.checks.length ?? 0})
+          </p>
+          {auditReport && auditReport.checks.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: 'ALL', label: `Semua (${auditReport.checks.length})` },
+                  { id: 'PASS', label: `Lolos (${auditReport.passCount})` },
+                  { id: 'WARN', label: `Saran (${auditReport.warnCount})` },
+                  { id: 'FAIL', label: `Gagal (${auditReport.failCount})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setSeverityFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all active:scale-[0.97] cursor-pointer ${
+                    severityFilter === f.id
+                      ? 'bg-nem-teal text-slate-950 border-nem-teal'
+                      : 'bg-vault-card text-vault-text-secondary border-vault-border hover:text-vault-text'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-          return (
-            <VaultCard key={chk.id}>
-              <div className="flex items-start gap-3">
-                <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${color}`} />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-sm font-semibold text-vault-text">{chk.title}</span>
-                    <span className={`text-[11px] font-mono font-bold ${color}`}>{chk.severity}</span>
+        {(auditReport?.checks ?? [])
+          .filter((chk) => severityFilter === 'ALL' || chk.severity === severityFilter)
+          .map((chk) => {
+            const isPass = chk.severity === 'PASS';
+            const isWarn = chk.severity === 'WARN';
+            const Icon = isPass ? CheckCircle2 : isWarn ? AlertTriangle : XCircle;
+            const color = isPass ? 'text-nem-teal' : isWarn ? 'text-nem-gold' : 'text-vault-error';
+
+            return (
+              <VaultCard key={chk.id} className="transition-colors">
+                <div className="flex items-start gap-3">
+                  <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${color}`} />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-vault-text">{chk.title}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {typeof chk.durationMs === 'number' && (
+                          <span className="text-[10px] font-mono text-vault-text-tertiary tabular-nums">
+                            {chk.durationMs}ms
+                          </span>
+                        )}
+                        <span className={`text-[11px] font-mono font-bold ${color}`}>{chk.severity}</span>
+                      </div>
+                    </div>
+                    <p className="text-xs text-vault-text-secondary">{chk.summary}</p>
+                    {chk.detail && (
+                      <p className="text-[11px] text-vault-text-tertiary font-mono break-words">{chk.detail}</p>
+                    )}
                   </div>
-                  <p className="text-xs text-vault-text-secondary">{chk.summary}</p>
-                  {chk.detail && (
-                    <p className="text-[11px] text-vault-text-tertiary font-mono break-words">{chk.detail}</p>
-                  )}
                 </div>
-              </div>
+              </VaultCard>
+            );
+          })}
+
+        {auditReport &&
+          auditReport.checks.filter((chk) => severityFilter === 'ALL' || chk.severity === severityFilter).length === 0 && (
+            <VaultCard>
+              <p className="text-xs text-vault-text-tertiary text-center py-2">
+                Tidak ada item pemeriksaan untuk filter ini.
+              </p>
             </VaultCard>
-          );
-        })}
+          )}
       </div>
 
       {/* Other wallets list for PQ sealing */}

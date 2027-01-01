@@ -506,10 +506,15 @@ export const QuantumVaultEngine = {
     };
   },
 
-  async runSelfTest(): Promise<QuantumSelfTestResult> {
+  async runSelfTest(onStage?: (label: string) => void): Promise<QuantumSelfTestResult> {
+    const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
     try {
+      onStage?.('ML-KEM-1024 & ML-DSA-65');
+      await yieldToUi();
       const kyb = ml_kem1024.keygen();
+      await yieldToUi();
       const dil = ml_dsa65.keygen();
+      await yieldToUi();
       const sample = `xemvault-pq-selftest-${crypto.getRandomValues(new Uint32Array(1))[0]}`;
       const env = await this.sealHybrid(sample, kyb.publicKey, dil.secretKey);
 
@@ -521,6 +526,7 @@ export const QuantumVaultEngine = {
         roundTripOk = false;
       }
 
+      await yieldToUi();
       const ctBytes = b64Decode(env.ciphertextB64);
       ctBytes[0] ^= 0xff;
       const tamperedEnv: PqEnvelope = { ...env, ciphertextB64: b64Encode(ctBytes) };
@@ -531,6 +537,7 @@ export const QuantumVaultEngine = {
         tamperRejected = true;
       }
 
+      await yieldToUi();
       const msg = this.sha3_512(new TextEncoder().encode(sample));
       const sig = ml_dsa65.sign(msg, dil.secretKey);
       const sigOk = ml_dsa65.verify(sig, msg, dil.publicKey);
@@ -539,10 +546,14 @@ export const QuantumVaultEngine = {
       const forgeryRejected = !ml_dsa65.verify(sig, altered, dil.publicKey);
 
       // Test restorable portable backup round-trip + wrong password rejection
+      onStage?.('Cadangan Pulih PQ V2');
+      await yieldToUi();
       let portableOk = false;
       try {
         const sealed = await this.sealPortableBackup(sample, 'PqSelfTest#2026', 100_000);
+        await yieldToUi();
         const opened = await this.openPortableBackup(sealed.bundleJson, 'PqSelfTest#2026');
+        await yieldToUi();
         let wrongPwRejected = false;
         try {
           await this.openPortableBackup(sealed.bundleJson, 'WrongPassword#999');
@@ -555,6 +566,8 @@ export const QuantumVaultEngine = {
       }
 
       // Test post-quantum ownership proof sign/verify + tamper rejection
+      onStage?.('Bukti Kepemilikan ML-DSA-65');
+      await yieldToUi();
       let proofOk = false;
       try {
         const signed = await this.signQuantumProof(
@@ -563,6 +576,7 @@ export const QuantumVaultEngine = {
           'PqProofTest#2026',
           100_000,
         );
+        await yieldToUi();
         const goodVerify = this.verifyQuantumProof(signed.proofJson);
         const tamperedObj = { ...signed.proof, message: `${sample}-tampered` };
         const badVerify = this.verifyQuantumProof(JSON.stringify(tamperedObj));

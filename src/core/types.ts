@@ -184,6 +184,7 @@ export interface SecurityCheckItem {
   severity: AuditSeverity;
   summary: string;
   detail: string;
+  durationMs?: number;
 }
 
 export interface SecurityAuditReport {
@@ -193,6 +194,7 @@ export interface SecurityAuditReport {
   failCount: number;
   checks: SecurityCheckItem[];
   testedAtMs: number;
+  durationMs?: number;
 }
 
 export type UpdateAssetPlatform = 'WINDOWS' | 'LINUX' | 'ANDROID' | 'CHECKSUM' | 'OTHER';
