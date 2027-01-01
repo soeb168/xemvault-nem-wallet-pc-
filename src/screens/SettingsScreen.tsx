@@ -39,7 +39,8 @@ import { NemOfficialAttribution } from '../components/NemOfficialAttribution.tsx
 export const SettingsScreen: React.FC<{
   onBack: () => void;
   initialModal?: null | 'contact';
-}> = ({ onBack, initialModal = null }) => {
+  onOpenUpdate?: () => void;
+}> = ({ onBack, initialModal = null, onOpenUpdate }) => {
   const {
     preferences,
     contacts,
@@ -76,6 +77,7 @@ export const SettingsScreen: React.FC<{
   const [newPattern, setNewPattern] = useState<number[]>([]);
   const [lockError, setLockError] = useState('');
   const [bioAvailable, setBioAvailable] = useState<boolean | null>(null);
+  const [bioRestricted, setBioRestricted] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
 
   const hasBiometric = Boolean(preferences.lockBiometricEnabled && preferences.lockBiometricCredId);
@@ -83,8 +85,10 @@ export const SettingsScreen: React.FC<{
   useEffect(() => {
     if (modal !== 'lock') return;
     let active = true;
-    void BiometricAuth.isPlatformAvailable().then((ok) => {
-      if (active) setBioAvailable(ok);
+    void BiometricAuth.getAvailability('both').then((status) => {
+      if (!active) return;
+      setBioAvailable(status.available);
+      setBioRestricted(status.restrictedByFrame);
     });
     return () => {
       active = false;
@@ -167,6 +171,10 @@ export const SettingsScreen: React.FC<{
         enableBiometricLock(res.credentialIdBase64);
         emitToast(res.message);
       } else {
+        if (res.restrictedByFrame) {
+          setBioRestricted(true);
+          setBioAvailable(false);
+        }
         setLockError(res.message);
       }
     } finally {
@@ -180,7 +188,13 @@ export const SettingsScreen: React.FC<{
     try {
       const res = await BiometricAuth.verifyFingerprint(preferences.lockBiometricCredId);
       if (res.ok) emitToast(res.message);
-      else setLockError(res.message);
+      else {
+        if (res.restrictedByFrame) {
+          setBioRestricted(true);
+          setBioAvailable(false);
+        }
+        setLockError(res.message);
+      }
     } finally {
       setBioBusy(false);
     }
@@ -617,15 +631,27 @@ export const SettingsScreen: React.FC<{
                 ) : null}
               </div>
 
-              <button
-                type="button"
-                disabled={isCheckingUpdate}
-                onClick={() => void checkForAppUpdate(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
-                {isCheckingUpdate ? 'Memeriksa…' : 'Cek Sekarang'}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isCheckingUpdate}
+                  onClick={() => void checkForAppUpdate(false, true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                  {isCheckingUpdate ? 'Memeriksa…' : 'Cek Sekarang'}
+                </button>
+                {onOpenUpdate && (
+                  <button
+                    type="button"
+                    onClick={onOpenUpdate}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-teal text-slate-950 text-xs font-bold cursor-pointer hover:opacity-90"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Buka Menu Update
+                  </button>
+                )}
+              </div>
             </div>
 
             {updateInfo && (
@@ -832,13 +858,15 @@ export const SettingsScreen: React.FC<{
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-vault-text">Sidik Jari Pemilik (Biometrik)</p>
                   <p className="text-[11px] text-vault-text-secondary leading-relaxed">
-                    {hasBiometric
-                      ? 'Terdaftar — bisa dipakai untuk membuka dompet & konfirmasi kirim XEM.'
-                      : bioAvailable === false
-                        ? 'Sensor sidik jari tidak terdeteksi di browser/perangkat ini.'
-                        : bioAvailable === null
-                          ? 'Memeriksa ketersediaan sensor sidik jari perangkat…'
-                          : 'Tersedia! Gunakan Touch ID / Windows Hello / sidik jari HP sebagai verifikasi cepat.'}
+                    {bioRestricted
+                      ? 'Dibatasi oleh bingkai preview browser. Gunakan password/pola di sini, atau buka aplikasi di tab baru untuk mengaktifkan sensor sidik jari.'
+                      : hasBiometric
+                        ? 'Terdaftar — bisa dipakai untuk membuka dompet & konfirmasi kirim XEM.'
+                        : bioAvailable === false
+                          ? 'Sensor sidik jari tidak terdeteksi di browser/perangkat ini.'
+                          : bioAvailable === null
+                            ? 'Memeriksa ketersediaan sensor sidik jari perangkat…'
+                            : 'Tersedia! Gunakan Touch ID / Windows Hello / sidik jari HP sebagai verifikasi cepat.'}
                   </p>
                 </div>
               </div>
@@ -850,16 +878,29 @@ export const SettingsScreen: React.FC<{
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {bioRestricted && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-[11px] font-semibold hover:opacity-90"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka di Tab Baru</span>
+                </a>
+              )}
               {hasBiometric ? (
                 <>
-                  <button
-                    type="button"
-                    disabled={bioBusy}
-                    onClick={() => void handleTestBiometric()}
-                    className="px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {bioBusy ? 'Memindai…' : 'Uji Sidik Jari'}
-                  </button>
+                  {!bioRestricted && (
+                    <button
+                      type="button"
+                      disabled={bioBusy}
+                      onClick={() => void handleTestBiometric()}
+                      className="px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {bioBusy ? 'Memindai…' : 'Uji Sidik Jari'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={bioBusy}
@@ -870,15 +911,17 @@ export const SettingsScreen: React.FC<{
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  disabled={bioBusy || bioAvailable === false}
-                  onClick={() => void handleRegisterBiometric()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-teal/15 border border-nem-teal/40 text-nem-teal text-[11px] font-semibold cursor-pointer disabled:opacity-40"
-                >
-                  <Fingerprint className="w-3.5 h-3.5" />
-                  <span>{bioBusy ? 'Mendaftarkan…' : 'Daftarkan Sidik Jari'}</span>
-                </button>
+                !bioRestricted && (
+                  <button
+                    type="button"
+                    disabled={bioBusy || bioAvailable === false}
+                    onClick={() => void handleRegisterBiometric()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-teal/15 border border-nem-teal/40 text-nem-teal text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                  >
+                    <Fingerprint className="w-3.5 h-3.5" />
+                    <span>{bioBusy ? 'Mendaftarkan…' : 'Daftarkan Sidik Jari'}</span>
+                  </button>
+                )
               )}
             </div>
           </div>

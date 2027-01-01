@@ -17,6 +17,7 @@ import {
   EyeOff,
   ShieldCheck,
   Fingerprint,
+  ExternalLink,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
@@ -64,6 +65,7 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   const [authCooldownSec, setAuthCooldownSec] = useState(0);
   const [authMethod, setAuthMethod] = useState<'SECRET' | 'BIOMETRIC'>('SECRET');
   const [bioAvailable, setBioAvailable] = useState<boolean | null>(null);
+  const [bioRestricted, setBioRestricted] = useState(false);
 
   useEffect(() => {
     setTab(initialTab);
@@ -105,13 +107,18 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   useEffect(() => {
     if (!authModalAction) return;
     let active = true;
-    void BiometricAuth.isPlatformAvailable().then((ok) => {
-      if (active) setBioAvailable(ok);
+    void BiometricAuth.getAvailability(hasBiometric ? 'get' : 'create').then((status) => {
+      if (!active) return;
+      setBioAvailable(status.available);
+      setBioRestricted(status.restrictedByFrame);
+      if (status.restrictedByFrame && hasSecretLock) {
+        setAuthMethod('SECRET');
+      }
     });
     return () => {
       active = false;
     };
-  }, [authModalAction]);
+  }, [authModalAction, hasBiometric, hasSecretLock]);
 
   // Live countdown when brute-force cooldown is active
   useEffect(() => {
@@ -238,6 +245,10 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
         if (hasBiometric) {
           const res = await BiometricAuth.verifyFingerprint(v.preferences.lockBiometricCredId);
           if (!res.ok) {
+            if (res.restrictedByFrame) {
+              setBioRestricted(true);
+              setBioAvailable(false);
+            }
             setAuthError(res.message);
             return;
           }
@@ -246,6 +257,10 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
         } else {
           const reg = await BiometricAuth.registerFingerprint('Pemilik XemVault');
           if (!reg.ok || !reg.credentialIdBase64) {
+            if (reg.restrictedByFrame) {
+              setBioRestricted(true);
+              setBioAvailable(false);
+            }
             setAuthError(reg.message);
             return;
           }
@@ -914,21 +929,50 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
                 <Fingerprint className="w-7 h-7" />
               </div>
               <div className="text-xs font-semibold text-vault-text">
-                {hasBiometric
-                  ? 'Tempelkan sidik jari pemilik pada sensor perangkat'
-                  : bioAvailable === false
-                    ? 'Sensor sidik jari tidak tersedia di browser ini'
-                    : bioAvailable === null
-                      ? 'Memeriksa sensor sidik jari perangkat…'
-                      : 'Daftarkan sidik jari perangkat ini untuk verifikasi cepat'}
+                {bioRestricted
+                  ? 'Sensor sidik jari dibatasi bingkai preview'
+                  : hasBiometric
+                    ? 'Tempelkan sidik jari pemilik pada sensor perangkat'
+                    : bioAvailable === false
+                      ? 'Sensor sidik jari tidak tersedia di browser ini'
+                      : bioAvailable === null
+                        ? 'Memeriksa sensor sidik jari perangkat…'
+                        : 'Daftarkan sidik jari perangkat ini untuk verifikasi cepat'}
               </div>
               <p className="text-[11px] text-vault-text-tertiary leading-relaxed">
-                {hasBiometric
-                  ? 'Menggunakan autentikasi biometrik perangkat (Touch ID / Windows Hello / Sidik Jari HP) via WebAuthn.'
-                  : bioAvailable === false
-                    ? 'Gunakan tab Password / Pola di atas sebagai verifikasi pemilik.'
-                    : 'Sekali daftar, sidik jari bisa dipakai untuk membuka dompet dan mengonfirmasi setiap pengiriman XEM.'}
+                {bioRestricted
+                  ? 'Buka aplikasi di tab baru untuk menggunakan sensor sidik jari, atau gunakan password/pola sebagai cadangan.'
+                  : hasBiometric
+                    ? 'Menggunakan autentikasi biometrik perangkat (Touch ID / Windows Hello / Sidik Jari HP) via WebAuthn.'
+                    : bioAvailable === false
+                      ? 'Gunakan tab Password / Pola di atas sebagai verifikasi pemilik.'
+                      : 'Sekali daftar, sidik jari bisa dipakai untuk membuka dompet dan mengonfirmasi setiap pengiriman XEM.'}
               </p>
+              {bioRestricted && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.href : '#'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-[11px] font-semibold hover:opacity-90"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka di Tab Baru</span>
+                  </a>
+                  {!isBiometricOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMethod('SECRET');
+                        setAuthError('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-nem-teal text-slate-950 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Pakai {isPatternLock ? 'Pola 3×3' : 'Password'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : isPatternLock ? (
             <div className="space-y-2">
@@ -1017,7 +1061,7 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
               disabled={
                 authChecking ||
                 (authMethod === 'BIOMETRIC'
-                  ? !hasBiometric && bioAvailable === false
+                  ? bioRestricted || (!hasBiometric && bioAvailable === false)
                   : authCooldownSec > 0 ||
                     (isPatternLock
                       ? authPattern.length < 4

@@ -195,6 +195,16 @@ export interface SecurityAuditReport {
   testedAtMs: number;
 }
 
+export type UpdateAssetPlatform = 'WINDOWS' | 'LINUX' | 'ANDROID' | 'CHECKSUM' | 'OTHER';
+
+export interface AppUpdateAsset {
+  name: string;
+  url: string;
+  sizeBytes: number;
+  platform: UpdateAssetPlatform;
+  recommended?: boolean;
+}
+
 export interface AppUpdateCheckResult {
   currentVersion: string;
   latestVersion: string;
@@ -202,6 +212,11 @@ export interface AppUpdateCheckResult {
   releaseNotes: string;
   releasePageUrl: string;
   apkDownloadUrl: string | null;
+  checksumUrl?: string | null;
+  publishedAt?: string;
+  assets?: AppUpdateAsset[];
+  cached?: boolean;
+  stale?: boolean;
   hasUpdate: boolean;
   checkedAtMs: number;
 }

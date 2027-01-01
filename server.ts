@@ -512,7 +512,10 @@ async function startServer() {
     // 1) Baseline security headers
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)',
+    );
     const csp = DESKTOP_MODE
       ? "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
       : "object-src 'none'; base-uri 'self'; form-action 'self'";
@@ -1277,41 +1280,131 @@ async function startServer() {
     res.json({ ipv4, ipv6: ipv6 && ipv6 !== ipv4 ? ipv6 : null });
   });
 
-  // 6) GitHub Releases Update Checker
+  // 6) GitHub Releases Update Checker (with micro-cache & stale-if-error shield)
+  const GITHUB_REPO = 'soeb168/xemvault-nem-wallet-pc-';
+  const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+  let updateReleaseCache: {
+    data: Record<string, unknown>;
+    expiresAtMs: number;
+    staleUntilMs: number;
+  } | null = null;
+
+  const sanitizeReleasePayload = (raw: Record<string, unknown>): Record<string, unknown> => {
+    const htmlUrl =
+      typeof raw.html_url === 'string' && raw.html_url.startsWith('https://github.com/')
+        ? raw.html_url
+        : `${GITHUB_RELEASES_URL}/latest`;
+    const rawAssets = Array.isArray(raw.assets) ? raw.assets : [];
+    const assets = rawAssets
+      .filter((a): a is Record<string, unknown> => isPlainObject(a))
+      .map((a) => ({
+        name: typeof a.name === 'string' ? a.name.slice(0, 140) : '',
+        size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
+        browser_download_url:
+          typeof a.browser_download_url === 'string' ? a.browser_download_url.trim() : '',
+      }))
+      .filter(
+        (a) =>
+          a.name &&
+          (a.browser_download_url.startsWith('https://github.com/') ||
+            a.browser_download_url.startsWith('https://objects.githubusercontent.com/') ||
+            a.browser_download_url.startsWith('https://release-assets.githubusercontent.com/')),
+      );
+    return {
+      tag_name: typeof raw.tag_name === 'string' ? raw.tag_name : '',
+      name: typeof raw.name === 'string' ? raw.name : '',
+      body: typeof raw.body === 'string' ? raw.body.slice(0, 4000) : '',
+      published_at: typeof raw.published_at === 'string' ? raw.published_at : '',
+      html_url: htmlUrl,
+      assets,
+    };
+  };
+
   app.get('/api/update/check', async (req, res) => {
     const currentVersion =
       String(req.query.currentVersion || SERVER_VERSION)
         .replace(/^v/i, '')
         .replace(/[^0-9A-Za-z._-]/g, '')
         .slice(0, 32) || SERVER_VERSION;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const now = Date.now();
+
+    if (!forceRefresh && updateReleaseCache && now < updateReleaseCache.expiresAtMs) {
+      res.json({ ...updateReleaseCache.data, cached: true, stale: false });
+      return;
+    }
+
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': `XemVault/${currentVersion}`,
+    };
+
     try {
-      const resp = await fetchWithTimeout(
-        'https://api.github.com/repos/soeb168/xemvault-nem-wallet-pc-/releases/latest',
-        {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            'User-Agent': `XemVault/${currentVersion}`,
-          },
-          redirect: 'manual',
-        },
+      let resp = await fetchWithTimeout(
+        `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+        { headers, redirect: 'manual' },
         7500,
       );
+
+      let parsedRaw: Record<string, unknown> | null = null;
       if (resp.status === 404) {
-        res.status(404).json({ error: 'Belum ada rilis resmi di GitHub Releases.' });
+        const listResp = await fetchWithTimeout(
+          `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=1`,
+          { headers, redirect: 'manual' },
+          7500,
+        );
+        if (listResp.ok) {
+          const listText = await readTextLimited(listResp, 250_000);
+          const list = JSON.parse(listText) as unknown;
+          if (Array.isArray(list) && list.length > 0 && isPlainObject(list[0])) {
+            parsedRaw = list[0];
+          }
+        }
+        if (!parsedRaw) {
+          res.status(404).json({ error: 'Belum ada rilis resmi yang dipublikasikan.' });
+          return;
+        }
+      } else if (!resp.ok) {
+        if (updateReleaseCache && now < updateReleaseCache.staleUntilMs) {
+          res.json({ ...updateReleaseCache.data, cached: true, stale: true });
+          return;
+        }
+        const msg =
+          resp.status === 403 || resp.status === 429
+            ? 'Batas pemeriksaan GitHub tercapai sementara. Coba lagi beberapa menit lagi.'
+            : `Gagal memeriksa rilis GitHub (HTTP ${resp.status}).`;
+        res.status(resp.status).json({ error: msg });
+        return;
+      } else {
+        const rawText = await readTextLimited(resp, 250_000);
+        const obj = JSON.parse(rawText) as unknown;
+        if (isPlainObject(obj)) {
+          parsedRaw = obj;
+        }
+      }
+
+      if (!parsedRaw || typeof parsedRaw.tag_name !== 'string' || !parsedRaw.tag_name.trim()) {
+        if (updateReleaseCache && now < updateReleaseCache.staleUntilMs) {
+          res.json({ ...updateReleaseCache.data, cached: true, stale: true });
+          return;
+        }
+        res.status(502).json({ error: 'Format data rilis GitHub tidak valid.' });
         return;
       }
-      if (!resp.ok) {
-        res.status(resp.status).json({ error: `Gagal memeriksa rilis GitHub (HTTP ${resp.status}).` });
-        return;
-      }
-      const rawText = await readTextLimited(resp, 250_000);
-      const data = JSON.parse(rawText) as Record<string, unknown>;
-      if (typeof data.html_url === 'string' && !data.html_url.startsWith('https://github.com/')) {
-        data.html_url = 'https://github.com/soeb168/xemvault-nem-wallet-pc-/releases';
-      }
-      res.json(data);
+
+      const sanitized = sanitizeReleasePayload(parsedRaw);
+      updateReleaseCache = {
+        data: sanitized,
+        expiresAtMs: now + 2 * 60_000,
+        staleUntilMs: now + 24 * 60 * 60_000,
+      };
+      res.json({ ...sanitized, cached: false, stale: false });
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'GitHub unreachable' });
+      if (updateReleaseCache && now < updateReleaseCache.staleUntilMs) {
+        res.json({ ...updateReleaseCache.data, cached: true, stale: true });
+        return;
+      }
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Server pembaruan tidak dapat dijangkau' });
     }
   });
 

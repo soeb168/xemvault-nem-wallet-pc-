@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   Mail,
   Activity,
+  Download,
 } from 'lucide-react';
 import { useVault } from './core/store/vaultStore.tsx';
 import { APP_VERSION } from './core/types.ts';
@@ -24,12 +25,13 @@ import { WalletsScreen } from './screens/WalletsScreen.tsx';
 import { SecurityAuditScreen } from './screens/SecurityAuditScreen.tsx';
 import { PayoutScreen } from './screens/PayoutScreen.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
+import { UpdateScreen } from './screens/UpdateScreen.tsx';
 import { WalletLockGate } from './components/WalletLockGate.tsx';
 import { ToastBar } from './components/Common.tsx';
 import { NemOfficialAttribution } from './components/NemOfficialAttribution.tsx';
 
 type MainTab = 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem';
-type SubScreen = null | 'wallets' | 'settings' | 'contact' | 'audit' | 'payout';
+type SubScreen = null | 'wallets' | 'settings' | 'contact' | 'audit' | 'payout' | 'update';
 
 export const App: React.FC = () => {
   const {
@@ -39,6 +41,7 @@ export const App: React.FC = () => {
     onlineNodeCount,
     syncStatus,
     auditReport,
+    updateInfo,
     toastMessage,
     isHydrated,
     isBrowserOnline,
@@ -212,6 +215,13 @@ export const App: React.FC = () => {
         </div>
       );
     }
+    if (subScreen === 'update') {
+      return (
+        <div className="w-full px-2.5 sm:px-4 py-3">
+          <UpdateScreen onBack={() => setSubScreen(null)} />
+        </div>
+      );
+    }
     if (subScreen === 'settings' || subScreen === 'contact') {
       return (
         <div className="w-full px-2.5 sm:px-4 py-3">
@@ -219,6 +229,7 @@ export const App: React.FC = () => {
             key={subScreen}
             initialModal={subScreen === 'contact' ? 'contact' : null}
             onBack={() => setSubScreen(null)}
+            onOpenUpdate={() => setSubScreen('update')}
           />
         </div>
       );
@@ -335,6 +346,25 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setSubScreen('update')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                subScreen === 'update'
+                  ? 'bg-nem-teal/15 text-nem-teal font-semibold border border-nem-teal/30'
+                  : 'text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated border border-transparent'
+              }`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <Download className="w-4 h-4 shrink-0" />
+                <span className="truncate">Update Aplikasi</span>
+              </span>
+              {updateInfo?.hasUpdate && (
+                <span className="px-1.5 py-0.5 rounded-md bg-nem-gold/20 border border-nem-gold/40 text-[10px] font-bold text-nem-gold shrink-0">
+                  Baru
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setSubScreen('settings')}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
                 subScreen === 'settings'
@@ -448,6 +478,16 @@ export const App: React.FC = () => {
               {isSafe ? <ShieldCheck className="w-3.5 h-3.5 shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
               <span>{securityLabel}</span>
             </button>
+            {updateInfo?.hasUpdate && (
+              <button
+                type="button"
+                onClick={() => setSubScreen('update')}
+                className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border bg-nem-gold-dark/95 border-nem-gold/50 text-nem-gold backdrop-blur-md shadow-sm cursor-pointer hover:opacity-90"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Update v{updateInfo.latestVersion}</span>
+              </button>
+            )}
           </div>
           {storageIntegrityWarning && (
             <div className="mx-3 mt-2 p-2.5 rounded-xl bg-vault-error-bg border border-vault-error/40 text-xs text-vault-error flex items-center gap-2">

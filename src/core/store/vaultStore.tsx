@@ -280,7 +280,7 @@ interface VaultContextValue {
   enableBiometricLock: (credIdBase64: string) => void;
   disableBiometricLock: () => void;
   disableWalletLock: () => void;
-  checkForAppUpdate: (silent?: boolean) => Promise<void>;
+  checkForAppUpdate: (silent?: boolean, forceRefresh?: boolean) => Promise<void>;
 }
 
 const VaultContext = createContext<VaultContextValue | null>(null);
@@ -1817,14 +1817,18 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [emitToast, updatePrefs]);
 
   const checkForAppUpdate = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceRefresh = false) => {
       setIsCheckingUpdate(true);
       setUpdateError(null);
       try {
-        const res = await checkLatestGithubRelease(APP_VERSION);
+        const res = await checkLatestGithubRelease(APP_VERSION, forceRefresh);
         setUpdateInfo(res);
         if (!silent) {
-          emitToast(res.hasUpdate ? `Update tersedia: v${res.latestVersion}` : `Aplikasi sudah versi terbaru (v${APP_VERSION})`);
+          emitToast(
+            res.hasUpdate
+              ? `Update tersedia: v${res.latestVersion}`
+              : `Aplikasi sudah versi terbaru (v${APP_VERSION})`,
+          );
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Gagal memeriksa update';

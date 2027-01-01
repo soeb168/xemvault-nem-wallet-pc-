@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Lock, ShieldCheck, Delete, Fingerprint } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Lock, ShieldCheck, Delete, Fingerprint, ExternalLink } from 'lucide-react';
 import type { VaultPreferences } from '../core/types.ts';
 import { WalletLockManager } from '../core/security/walletLockManager.ts';
 import { BiometricAuth } from '../core/security/biometricAuth.ts';
@@ -69,12 +69,24 @@ export const WalletLockGate: React.FC<{
   const [checking, setChecking] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockedUntilMs, setLockedUntilMs] = useState(0);
+  const [bioRestricted, setBioRestricted] = useState(false);
 
   const isPattern = prefs.walletLockType === 'PATTERN';
   const hasBiometric = Boolean(prefs.lockBiometricEnabled && prefs.lockBiometricCredId);
   const isBiometricOnly =
     prefs.walletLockType === 'BIOMETRIC' ||
     (!prefs.lockPasswordHash && !prefs.lockPatternHash && hasBiometric);
+
+  useEffect(() => {
+    if (!hasBiometric) return;
+    let active = true;
+    void BiometricAuth.getAvailability('get').then((status) => {
+      if (active) setBioRestricted(status.restrictedByFrame);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hasBiometric]);
 
   const handleBiometricUnlock = async () => {
     setError('');
@@ -86,6 +98,7 @@ export const WalletLockGate: React.FC<{
         setLockedUntilMs(0);
         onUnlocked();
       } else {
+        if (res.restrictedByFrame) setBioRestricted(true);
         setError(res.message);
       }
     } finally {
@@ -151,15 +164,34 @@ export const WalletLockGate: React.FC<{
 
         {hasBiometric && (
           <div className="space-y-3">
-            <button
-              type="button"
-              disabled={checking}
-              onClick={() => void handleBiometricUnlock()}
-              className="w-full py-3.5 rounded-xl bg-nem-teal text-slate-950 font-bold text-sm hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Fingerprint className="w-5 h-5" />
-              <span>{checking ? 'Memindai Sidik Jari…' : 'Buka dengan Sidik Jari'}</span>
-            </button>
+            {bioRestricted ? (
+              <div className="p-3 rounded-xl bg-nem-cyan-dark/40 border border-nem-cyan/30 space-y-2 text-xs">
+                <p className="text-vault-text-secondary leading-relaxed">
+                  Sensor sidik jari dibatasi oleh bingkai preview ini. Gunakan{' '}
+                  {isBiometricOnly ? 'tab baru' : isPattern ? 'pola cadangan di bawah' : 'password cadangan di bawah'}, atau
+                  buka aplikasi di tab baru.
+                </p>
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-cyan/15 border border-nem-cyan/40 text-nem-cyan font-semibold text-[11px] hover:opacity-90"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka di Tab Baru</span>
+                </a>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={checking}
+                onClick={() => void handleBiometricUnlock()}
+                className="w-full py-3.5 rounded-xl bg-nem-teal text-slate-950 font-bold text-sm hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Fingerprint className="w-5 h-5" />
+                <span>{checking ? 'Memindai Sidik Jari…' : 'Buka dengan Sidik Jari'}</span>
+              </button>
+            )}
             {!isBiometricOnly && (
               <div className="flex items-center gap-2 text-[10px] text-vault-text-tertiary uppercase tracking-wider">
                 <span className="h-px flex-1 bg-vault-border" />
@@ -170,7 +202,7 @@ export const WalletLockGate: React.FC<{
           </div>
         )}
 
-        {isBiometricOnly && error && (
+        {isBiometricOnly && error && !bioRestricted && (
           <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
             {error}
           </div>

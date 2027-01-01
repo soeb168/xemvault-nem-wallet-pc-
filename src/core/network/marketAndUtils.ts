@@ -1,4 +1,4 @@
-import type { AppUpdateCheckResult, MarketState } from '../types.ts';
+import type { AppUpdateAsset, AppUpdateCheckResult, MarketState, UpdateAssetPlatform } from '../types.ts';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 
@@ -51,14 +51,47 @@ export function isNewerVersion(latestTag: string, currentVersion: string): boole
   return false;
 }
 
-export async function checkLatestGithubRelease(currentVersion: string): Promise<AppUpdateCheckResult> {
-  const resp = await fetch(`/api/update/check?currentVersion=${encodeURIComponent(currentVersion)}`);
+export function detectClientPlatform(): 'WINDOWS' | 'LINUX' | 'ANDROID' | 'OTHER' {
+  if (typeof navigator === 'undefined') return 'OTHER';
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (ua.includes('android')) return 'ANDROID';
+  if (ua.includes('win')) return 'WINDOWS';
+  if (ua.includes('linux')) return 'LINUX';
+  return 'OTHER';
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function classifyReleaseAsset(fileName: string): UpdateAssetPlatform {
+  const lower = fileName.toLowerCase();
+  if (lower.includes('sha256') || lower.endsWith('.sha256') || lower.endsWith('.txt')) return 'CHECKSUM';
+  if (lower.endsWith('.exe') || lower.endsWith('.msi')) return 'WINDOWS';
+  if (lower.endsWith('.appimage') || lower.endsWith('.deb') || lower.endsWith('.rpm')) return 'LINUX';
+  if (lower.endsWith('.apk')) return 'ANDROID';
+  return 'OTHER';
+}
+
+export async function checkLatestGithubRelease(
+  currentVersion: string,
+  forceRefresh = false,
+): Promise<AppUpdateCheckResult> {
+  const params = new URLSearchParams({ currentVersion });
+  if (forceRefresh) params.set('refresh', '1');
+  const resp = await fetch(`/api/update/check?${params.toString()}`);
   const json = (await resp.json()) as {
     tag_name?: string;
     name?: string;
     body?: string;
+    published_at?: string;
     html_url?: string;
-    assets?: Array<{ name?: string; browser_download_url?: string }>;
+    cached?: boolean;
+    stale?: boolean;
+    assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
     error?: string;
   };
   if (!resp.ok || !json.tag_name) {
@@ -70,24 +103,67 @@ export async function checkLatestGithubRelease(currentVersion: string): Promise<
       const parsed = new URL(raw.trim());
       if (parsed.protocol !== 'https:') return null;
       const host = parsed.hostname.toLowerCase();
-      const allowed = host === 'github.com' || (allowObjects && (host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com'));
+      const allowed =
+        host === 'github.com' ||
+        (allowObjects &&
+          (host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com'));
       return allowed ? parsed.toString() : null;
     } catch {
       return null;
     }
   };
   const fallbackReleaseUrl = 'https://github.com/soeb168/xemvault-nem-wallet-pc-/releases/latest';
-  const assets = json.assets || [];
-  const exeOrApk =
-    assets.find((a) => a.name?.toLowerCase().endsWith('.exe') && safeGithubHttpsUrl(a.browser_download_url, true)) ||
-    assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && safeGithubHttpsUrl(a.browser_download_url, true));
+  const clientPlatform = detectClientPlatform();
+  const parsedAssets: AppUpdateAsset[] = [];
+  for (const a of json.assets || []) {
+    const name = (a.name || '').trim();
+    const url = safeGithubHttpsUrl(a.browser_download_url, true);
+    if (!name || !url) continue;
+    const platform = classifyReleaseAsset(name);
+    parsedAssets.push({
+      name,
+      url,
+      sizeBytes: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
+      platform,
+    });
+  }
+
+  // Pick best recommended installer matching user's OS
+  const pickPrimary = (): AppUpdateAsset | undefined => {
+    if (clientPlatform === 'ANDROID') {
+      return parsedAssets.find((a) => a.platform === 'ANDROID');
+    }
+    if (clientPlatform === 'LINUX') {
+      return (
+        parsedAssets.find((a) => a.name.toLowerCase().endsWith('.appimage')) ||
+        parsedAssets.find((a) => a.platform === 'LINUX')
+      );
+    }
+    return (
+      parsedAssets.find((a) => a.platform === 'WINDOWS' && a.name.toLowerCase().includes('setup')) ||
+      parsedAssets.find((a) => a.platform === 'WINDOWS') ||
+      parsedAssets.find((a) => a.platform === 'LINUX') ||
+      parsedAssets.find((a) => a.platform === 'ANDROID')
+    );
+  };
+  const primaryAsset = pickPrimary();
+  if (primaryAsset) {
+    primaryAsset.recommended = true;
+  }
+  const checksumAsset = parsedAssets.find((a) => a.platform === 'CHECKSUM');
+
   return {
     currentVersion: normalizeVersion(currentVersion),
     latestVersion: normalizeVersion(json.tag_name),
     releaseTitle: (json.name || `XemVault ${json.tag_name}`).slice(0, 120),
-    releaseNotes: (json.body || '').slice(0, 600),
+    releaseNotes: (json.body || '').slice(0, 2000),
     releasePageUrl: safeGithubHttpsUrl(json.html_url) || fallbackReleaseUrl,
-    apkDownloadUrl: safeGithubHttpsUrl(exeOrApk?.browser_download_url, true),
+    apkDownloadUrl: primaryAsset?.url || null,
+    checksumUrl: checksumAsset?.url || null,
+    publishedAt: json.published_at || '',
+    assets: parsedAssets,
+    cached: Boolean(json.cached),
+    stale: Boolean(json.stale),
     hasUpdate: isNewerVersion(json.tag_name, currentVersion),
     checkedAtMs: Date.now(),
   };
