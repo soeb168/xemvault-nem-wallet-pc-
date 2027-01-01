@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Globe,
@@ -22,6 +22,7 @@ import {
   HardDrive,
   Volume2,
   Download,
+  Fingerprint,
 } from 'lucide-react';
 import { TxSoundNotifier } from '../core/audio/txSoundNotifier.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
@@ -32,6 +33,7 @@ import { KeystoreVault } from '../core/security/keystoreVault.ts';
 import { APPS_SCRIPT_SNIPPET, submitContactSheet } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 import { PatternGrid } from '../components/WalletLockGate.tsx';
+import { BiometricAuth } from '../core/security/biometricAuth.ts';
 import { NemOfficialAttribution } from '../components/NemOfficialAttribution.tsx';
 
 export const SettingsScreen: React.FC<{
@@ -50,6 +52,8 @@ export const SettingsScreen: React.FC<{
     setFiatCurrency,
     enablePasswordLock,
     enablePatternLock,
+    enableBiometricLock,
+    disableBiometricLock,
     disableWalletLock,
     saveContact,
     deleteContact,
@@ -71,6 +75,21 @@ export const SettingsScreen: React.FC<{
   const [newPassword, setNewPassword] = useState('');
   const [newPattern, setNewPattern] = useState<number[]>([]);
   const [lockError, setLockError] = useState('');
+  const [bioAvailable, setBioAvailable] = useState<boolean | null>(null);
+  const [bioBusy, setBioBusy] = useState(false);
+
+  const hasBiometric = Boolean(preferences.lockBiometricEnabled && preferences.lockBiometricCredId);
+
+  useEffect(() => {
+    if (modal !== 'lock') return;
+    let active = true;
+    void BiometricAuth.isPlatformAvailable().then((ok) => {
+      if (active) setBioAvailable(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, [modal]);
 
   // Contact book form
   const [cName, setCName] = useState('');
@@ -119,7 +138,7 @@ export const SettingsScreen: React.FC<{
   const handleSaveLock = async () => {
     setLockError('');
     if (lockTab === 'PASSWORD') {
-      const res = await enablePasswordLock(newPassword, false);
+      const res = await enablePasswordLock(newPassword, hasBiometric);
       if (res.ok) {
         emitToast(res.message);
         setNewPassword('');
@@ -128,7 +147,7 @@ export const SettingsScreen: React.FC<{
         setLockError(res.message);
       }
     } else {
-      const res = await enablePatternLock(newPattern, false);
+      const res = await enablePatternLock(newPattern, hasBiometric);
       if (res.ok) {
         emitToast(res.message);
         setNewPattern([]);
@@ -136,6 +155,34 @@ export const SettingsScreen: React.FC<{
       } else {
         setLockError(res.message);
       }
+    }
+  };
+
+  const handleRegisterBiometric = async () => {
+    setLockError('');
+    setBioBusy(true);
+    try {
+      const res = await BiometricAuth.registerFingerprint('Pemilik XemVault');
+      if (res.ok && res.credentialIdBase64) {
+        enableBiometricLock(res.credentialIdBase64);
+        emitToast(res.message);
+      } else {
+        setLockError(res.message);
+      }
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleTestBiometric = async () => {
+    setLockError('');
+    setBioBusy(true);
+    try {
+      const res = await BiometricAuth.verifyFingerprint(preferences.lockBiometricCredId);
+      if (res.ok) emitToast(res.message);
+      else setLockError(res.message);
+    } finally {
+      setBioBusy(false);
     }
   };
 
@@ -352,7 +399,13 @@ export const SettingsScreen: React.FC<{
                 <p className="text-sm font-semibold text-vault-text">Kunci Aplikasi</p>
                 <p className="text-xs text-vault-text-secondary">
                   {preferences.walletLockEnabled
-                    ? `Aktif (${preferences.walletLockType === 'PATTERN' ? 'Pola 3×3' : 'Password PBKDF2'})`
+                    ? `Aktif (${
+                        preferences.walletLockType === 'BIOMETRIC'
+                          ? 'Sidik Jari'
+                          : preferences.walletLockType === 'PATTERN'
+                            ? `Pola 3×3${hasBiometric ? ' + Sidik Jari' : ''}`
+                            : `Password PBKDF2${hasBiometric ? ' + Sidik Jari' : ''}`
+                      })`
                     : 'Nonaktif'}
                 </p>
               </div>
@@ -770,6 +823,65 @@ export const SettingsScreen: React.FC<{
           {lockError && (
             <div className="p-3 rounded-xl bg-vault-error-bg text-vault-error text-xs">{lockError}</div>
           )}
+
+          {/* Sidik Jari (Biometrik WebAuthn) */}
+          <div className="p-3 rounded-xl bg-vault-card border border-vault-border space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Fingerprint className={`w-4 h-4 shrink-0 mt-0.5 ${hasBiometric ? 'text-nem-teal' : 'text-nem-cyan'}`} />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-vault-text">Sidik Jari Pemilik (Biometrik)</p>
+                  <p className="text-[11px] text-vault-text-secondary leading-relaxed">
+                    {hasBiometric
+                      ? 'Terdaftar — bisa dipakai untuk membuka dompet & konfirmasi kirim XEM.'
+                      : bioAvailable === false
+                        ? 'Sensor sidik jari tidak terdeteksi di browser/perangkat ini.'
+                        : bioAvailable === null
+                          ? 'Memeriksa ketersediaan sensor sidik jari perangkat…'
+                          : 'Tersedia! Gunakan Touch ID / Windows Hello / sidik jari HP sebagai verifikasi cepat.'}
+                  </p>
+                </div>
+              </div>
+              {hasBiometric && (
+                <span className="px-2 py-0.5 rounded-md bg-nem-teal-dark text-nem-teal text-[10px] font-bold shrink-0">
+                  Aktif
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {hasBiometric ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={bioBusy}
+                    onClick={() => void handleTestBiometric()}
+                    className="px-3 py-1.5 rounded-lg bg-nem-cyan-dark border border-nem-cyan/40 text-nem-cyan text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {bioBusy ? 'Memindai…' : 'Uji Sidik Jari'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bioBusy}
+                    onClick={() => disableBiometricLock()}
+                    className="px-3 py-1.5 rounded-lg bg-vault-error-bg text-vault-error text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Hapus Sidik Jari
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={bioBusy || bioAvailable === false}
+                  onClick={() => void handleRegisterBiometric()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-teal/15 border border-nem-teal/40 text-nem-teal text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                >
+                  <Fingerprint className="w-3.5 h-3.5" />
+                  <span>{bioBusy ? 'Mendaftarkan…' : 'Daftarkan Sidik Jari'}</span>
+                </button>
+              )}
+            </div>
+          </div>
 
           <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-vault-card border border-vault-border cursor-pointer">
             <div className="min-w-0">

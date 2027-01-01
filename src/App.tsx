@@ -35,9 +35,13 @@ export const App: React.FC = () => {
   const {
     preferences,
     activeNode,
+    networkNodes,
+    onlineNodeCount,
+    syncStatus,
     auditReport,
     toastMessage,
     isHydrated,
+    isBrowserOnline,
     storageIntegrityWarning,
     emitToast,
     dismissToast,
@@ -76,6 +80,15 @@ export const App: React.FC = () => {
       ? `Aman · Skor ${auditReport.score}/100`
       : `Perlu Cek · Skor ${auditReport.score}/100`
     : 'Memeriksa keamanan…';
+  const isScanning = syncStatus.kind === 'scanning';
+  const isOnline = isBrowserOnline && Boolean(activeNode?.online);
+  const onlineBadgeLabel = !isBrowserOnline
+    ? 'Offline · Tidak Ada Internet'
+    : isScanning
+      ? 'Memindai Node…'
+      : isOnline
+        ? `Online · ${activeNode?.latencyMs || 0}ms`
+        : 'Offline · Node Terputus';
 
   // Apply whole-wallet display scale class (Full / Sedang / Kecil) to <html>
   useEffect(() => {
@@ -349,12 +362,42 @@ export const App: React.FC = () => {
           </div>
         </nav>
 
-        <div className="pt-3 border-t border-vault-border px-2 text-[11px] text-vault-text-tertiary space-y-0.5">
+        <div className="pt-3 border-t border-vault-border px-2 text-[11px] text-vault-text-tertiary space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <span className="relative flex h-2 w-2 shrink-0">
+                {isOnline && (
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-nem-teal opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex rounded-full h-2 w-2 ${
+                    !isBrowserOnline
+                      ? 'bg-vault-error'
+                      : isScanning
+                        ? 'bg-nem-gold'
+                        : isOnline
+                          ? 'bg-nem-teal'
+                          : 'bg-vault-error'
+                  }`}
+                />
+              </span>
+              <span className={isOnline ? 'text-nem-teal' : isScanning && isBrowserOnline ? 'text-nem-gold' : 'text-vault-error'}>
+                {isOnline ? 'ONLINE' : isScanning && isBrowserOnline ? 'MEMINDAI' : 'OFFLINE'}
+              </span>
+            </span>
+            <span className="font-mono tabular-nums text-[10px] text-vault-text-tertiary">
+              {onlineNodeCount}/{networkNodes.length} node
+            </span>
+          </div>
           <p className="truncate font-medium text-vault-text-secondary">
             {activeNode?.name || 'Memindai node…'}
           </p>
           <p className="font-mono tabular-nums">
-            {activeNode?.online ? `${activeNode.latencyMs}ms • #${activeNode.blockHeight}` : 'Offline / Menunggu'}
+            {isOnline && activeNode
+              ? `${activeNode.latencyMs}ms • #${activeNode.blockHeight}`
+              : !isBrowserOnline
+                ? 'Periksa koneksi internet'
+                : 'Offline / Menunggu'}
           </p>
         </div>
       </aside>
@@ -362,13 +405,37 @@ export const App: React.FC = () => {
       {/* Main Content Area */}
       <main className={`flex-1 min-w-0 ${isCompactLayout ? 'pb-20' : 'pb-20 md:pb-8'}`}>
         <div className="w-full">
-          {/* Live Security Verified bar shown on every menu switch */}
+          {/* Live Online & Security Verified bar shown on every screen */}
           <div
             key={routeBadgeKey}
-            className={`sticky top-0 z-30 flex items-center justify-center px-3 pt-2 pointer-events-none transition-opacity duration-300 ${
-              showRouteBadge ? 'opacity-100' : 'opacity-80'
+            className={`sticky top-0 z-30 flex items-center justify-center flex-wrap gap-2 px-3 pt-2 pointer-events-none transition-opacity duration-300 ${
+              showRouteBadge ? 'opacity-100' : 'opacity-90'
             }`}
           >
+            <button
+              type="button"
+              onClick={() => navigateTab('nodes')}
+              className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md shadow-sm cursor-pointer transition-colors ${
+                isOnline
+                  ? 'bg-nem-teal-dark/95 border-nem-teal/50 text-nem-teal'
+                  : isScanning && isBrowserOnline
+                    ? 'bg-nem-gold-dark/95 border-nem-gold/50 text-nem-gold'
+                    : 'bg-vault-error-bg/95 border-vault-error/50 text-vault-error'
+              }`}
+              title="Status koneksi jaringan & node aktif (klik untuk buka daftar Node)"
+            >
+              <span className="relative flex h-2 w-2 shrink-0">
+                {isOnline && (
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-nem-teal opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex rounded-full h-2 w-2 ${
+                    isOnline ? 'bg-nem-teal' : isScanning && isBrowserOnline ? 'bg-nem-gold' : 'bg-vault-error'
+                  }`}
+                />
+              </span>
+              <span>{onlineBadgeLabel}</span>
+            </button>
             <button
               type="button"
               onClick={() => setSubScreen('audit')}

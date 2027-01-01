@@ -16,6 +16,7 @@ import {
   type SecurityAuditReport,
   type ThemeMode,
   type TransactionEntity,
+  type TransactionStatus,
   type VaultPreferences,
   type WalletAccountEntity,
 } from '../types.ts';
@@ -68,6 +69,7 @@ const DEFAULT_PREFS: VaultPreferences = {
   lockPatternHash: '',
   lockPatternSalt: '',
   lockBiometricEnabled: false,
+  lockBiometricCredId: '',
   autoLockOnBackground: false,
   cachedXemUsdPrice: 0,
   cachedXemChange24h: 0,
@@ -200,10 +202,13 @@ interface VaultContextValue {
   updateError: string | null;
   toastMessage: string | null;
   isHydrated: boolean;
+  isBrowserOnline: boolean;
+  onlineNodeCount: number;
   storageEncrypted: boolean;
   storageIntegrityWarning: string | null;
   emitToast: (msg: string) => void;
   dismissToast: () => void;
+  dismissFailedTransaction: (txHash: string) => void;
   wipeAllLocalData: () => Promise<void>;
 
   // Actions
@@ -272,6 +277,8 @@ interface VaultContextValue {
   setFiatCurrency: (code: string) => void;
   enablePasswordLock: (password: string, bio: boolean) => Promise<{ ok: boolean; message: string }>;
   enablePatternLock: (dots: number[], bio: boolean) => Promise<{ ok: boolean; message: string }>;
+  enableBiometricLock: (credIdBase64: string) => void;
+  disableBiometricLock: () => void;
   disableWalletLock: () => void;
   checkForAppUpdate: (silent?: boolean) => Promise<void>;
 }
@@ -291,6 +298,9 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
   const [market, setMarket] = useState<MarketState>({
     xemUsdPrice: 0,
     change24hPercent: 0,
@@ -307,10 +317,26 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const skipNextPersistRef = useRef(false);
   const integrityBlockedRef = useRef(false);
   const seenTxHashesRef = useRef<Map<string, Set<string>>>(new Map());
+  const scanInFlightRef = useRef(false);
+  const heartbeatInFlightRef = useRef(false);
 
   // Bind Web Audio auto-unlock once on user interaction
   useEffect(() => {
     bindAudioAutoUnlock();
+  }, []);
+
+  // Track browser network connectivity (online / offline) live
+  useEffect(() => {
+    const onOnline = () => {
+      setIsBrowserOnline(true);
+    };
+    const onOffline = () => setIsBrowserOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
   }, []);
 
   // Hydrate & decrypt sealed local vault storage once on boot
@@ -410,9 +436,21 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setState((prev) => ({ ...prev, preferences: { ...prev.preferences, ...patch } }));
   }, []);
 
+  const dismissFailedTransaction = useCallback((txHash: string) => {
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.filter((t) => !(t.txHash === txHash && t.status === 'FAILED')),
+    }));
+  }, []);
+
   const networkNodes = useMemo(
     () => state.nodes.filter((n) => n.network === state.preferences.selectedNetwork),
     [state.nodes, state.preferences.selectedNetwork],
+  );
+
+  const onlineNodeCount = useMemo(
+    () => networkNodes.filter((n) => n.online).length,
+    [networkNodes],
   );
 
   const activeNode = useMemo(() => {
@@ -430,9 +468,16 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const activeTransactions = useMemo(() => {
     if (!activeWallet) return [];
+    const rank = (s?: TransactionStatus) => (s === 'SENDING' ? 3 : s === 'PENDING' ? 2 : s === 'FAILED' ? 1 : 0);
     return state.transactions
       .filter((t) => t.walletAddress === activeWallet.address)
-      .sort((a, b) => b.nemTimestamp - a.nemTimestamp);
+      .sort((a, b) => {
+        const ra = rank(a.status);
+        const rb = rank(b.status);
+        if (ra !== rb) return rb - ra;
+        if (b.nemTimestamp !== a.nemTimestamp) return b.nemTimestamp - a.nemTimestamp;
+        return (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0);
+      });
   }, [state.transactions, activeWallet]);
 
   const activeHarvests = useMemo(() => {
@@ -469,9 +514,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const syncWalletFromNode = useCallback(async (nodeUrl: string, wallet: WalletAccountEntity) => {
     try {
-      const [accRes, txList, harvList] = await Promise.all([
+      const [accRes, txList, unconfirmedList, harvList] = await Promise.all([
         NemNisClient.getAccount(nodeUrl, wallet.address),
         NemNisClient.getTransfers(nodeUrl, wallet.address).catch(() => []),
+        NemNisClient.getUnconfirmedTransactions(nodeUrl, wallet.address).catch(() => []),
         NemNisClient.getHarvests(nodeUrl, wallet.address).catch(() => []),
       ]);
 
@@ -486,44 +532,69 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         lastSyncedMs: Date.now(),
       };
 
-      const mappedTxs: TransactionEntity[] = txList
-        .map((pair) => {
-          const tx = pair.transaction;
-          if (!tx) return null;
-          const inner = tx.otherTrans || tx;
-          const senderPub = inner.signer || tx.signer || '';
-          let senderAddr = '';
-          try {
-            if (senderPub && senderPub.length === 64) {
-              senderAddr = NemCryptoEngine.deriveAddressFromPublicKeyHex(senderPub, wallet.network);
-            }
-          } catch {
-            // ignore
+      const mapPair = (
+        pair: { meta?: { id?: number; height?: number; hash?: { data?: string } }; transaction?: typeof txList[number]['transaction'] },
+        status: TransactionStatus,
+        statusNote: string,
+      ): TransactionEntity | null => {
+        const tx = pair.transaction;
+        if (!tx) return null;
+        const inner = tx.otherTrans || tx;
+        const senderPub = inner.signer || tx.signer || '';
+        let senderAddr = '';
+        try {
+          if (senderPub && senderPub.length === 64) {
+            senderAddr = NemCryptoEngine.deriveAddressFromPublicKeyHex(senderPub, wallet.network);
           }
-          const recipientAddr = NemAddressValidator.normalizeAddress(inner.recipient || '');
-          const isOut = senderAddr === wallet.address;
-          const isIn = recipientAddr === wallet.address;
-          const direction: 'IN' | 'OUT' | 'SELF' = isOut && isIn ? 'SELF' : isOut ? 'OUT' : 'IN';
-          const counterparty = direction === 'OUT' ? recipientAddr : senderAddr || recipientAddr;
-          const msgRaw = inner.message?.type === 1 ? NemAddressValidator.decodeNemPlainMessage(inner.message?.payload) : inner.message?.payload ? '(pesan terenkripsi)' : '';
-          return {
-            txHash: pair.meta?.hash?.data || `${pair.meta?.id || Date.now()}`,
-            walletAddress: wallet.address,
-            direction,
-            counterparty,
-            amountMicro: inner.amount ?? 0,
-            feeMicro: tx.fee ?? inner.fee ?? 0,
-            message: msgRaw,
-            blockHeight: pair.meta?.height ?? 0,
-            nemTimestamp: tx.timeStamp ?? 0,
-            senderAddress: senderAddr,
-            recipientAddress: recipientAddr,
-            signerPublicKey: senderPub,
-            txType: tx.type ?? 257,
-            deadline: tx.deadline ?? 0,
-          } satisfies TransactionEntity;
-        })
+        } catch {
+          // ignore
+        }
+        const recipientAddr = NemAddressValidator.normalizeAddress(inner.recipient || '');
+        const isOut = senderAddr === wallet.address;
+        const isIn = recipientAddr === wallet.address;
+        const direction: 'IN' | 'OUT' | 'SELF' = isOut && isIn ? 'SELF' : isOut ? 'OUT' : 'IN';
+        const counterparty = direction === 'OUT' ? recipientAddr : senderAddr || recipientAddr;
+        const msgRaw =
+          inner.message?.type === 1
+            ? NemAddressValidator.decodeNemPlainMessage(inner.message?.payload)
+            : inner.message?.payload
+              ? '(pesan terenkripsi)'
+              : '';
+        const fallbackHash = pair.meta?.hash?.data || `${tx.timeStamp ?? Date.now()}-${senderAddr.slice(0, 6)}-${inner.amount ?? 0}`;
+        return {
+          txHash: fallbackHash,
+          walletAddress: wallet.address,
+          direction,
+          counterparty,
+          amountMicro: inner.amount ?? 0,
+          feeMicro: tx.fee ?? inner.fee ?? 0,
+          message: msgRaw,
+          blockHeight: status === 'CONFIRMED' ? (pair.meta?.height ?? 0) : 0,
+          nemTimestamp: tx.timeStamp ?? 0,
+          senderAddress: senderAddr,
+          recipientAddress: recipientAddr,
+          signerPublicKey: senderPub,
+          txType: tx.type ?? 257,
+          deadline: tx.deadline ?? 0,
+          status,
+          statusNote,
+        };
+      };
+
+      const confirmedTxs: TransactionEntity[] = txList
+        .map((pair) => mapPair(pair, 'CONFIRMED', pair.meta?.height ? `Terkonfirmasi Blok #${pair.meta.height}` : 'Terkonfirmasi on-chain'))
         .filter((x): x is TransactionEntity => Boolean(x));
+
+      const confirmedHashSet = new Set(confirmedTxs.map((t) => t.txHash));
+
+      const unconfirmedTxs: TransactionEntity[] = unconfirmedList
+        .map((pair) => mapPair(pair, 'PENDING', 'Di mempool · Menunggu konfirmasi blok'))
+        .filter((x): x is TransactionEntity => Boolean(x) && !confirmedHashSet.has(x!.txHash));
+
+      const nodeAllHashes = new Set<string>([
+        ...confirmedTxs.map((t) => t.txHash),
+        ...unconfirmedTxs.map((t) => t.txHash),
+      ]);
 
       const mappedHarvests: HarvestRecordEntity[] = harvList.map((h) => ({
         harvestId: h.id,
@@ -535,6 +606,12 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         syncedFromNodeUrl: nodeUrl,
       }));
 
+      // Check if any locally pending transaction just became confirmed on-chain
+      const prevWalletTxs = stateRef.current.transactions.filter((t) => t.walletAddress === wallet.address);
+      const justConfirmed = prevWalletTxs.filter(
+        (t) => (t.status === 'PENDING' || t.status === 'SENDING') && confirmedHashSet.has(t.txHash),
+      );
+
       // Detect genuinely new incoming/outgoing transactions for sound & toast alerts
       const prevSeen = seenTxHashesRef.current.get(wallet.address);
       const isFirstSyncForWallet = !prevSeen || prevSeen.size === 0;
@@ -542,7 +619,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const newlyIn: TransactionEntity[] = [];
       const newlyOut: TransactionEntity[] = [];
 
-      for (const tx of mappedTxs) {
+      for (const tx of confirmedTxs) {
         if (!nextSeen.has(tx.txHash)) {
           if (!isFirstSyncForWallet) {
             if (tx.direction === 'IN') newlyIn.push(tx);
@@ -553,7 +630,14 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       seenTxHashesRef.current.set(wallet.address, nextSeen);
 
-      if (!isFirstSyncForWallet && (newlyIn.length > 0 || newlyOut.length > 0)) {
+      if (justConfirmed.length > 0 && stateRef.current.preferences.txNotificationsEnabled) {
+        const first = confirmedTxs.find((t) => t.txHash === justConfirmed[0].txHash);
+        emitToast(
+          first?.blockHeight
+            ? `Transaksi terkirim terkonfirmasi di Blok #${first.blockHeight}!`
+            : 'Transaksi terkirim telah terkonfirmasi on-chain!',
+        );
+      } else if (!isFirstSyncForWallet && (newlyIn.length > 0 || newlyOut.length > 0)) {
         const prefs = stateRef.current.preferences;
         if (prefs.txNotificationsEnabled) {
           if (newlyIn.length > 0) {
@@ -568,13 +652,29 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
+      const nowMs = Date.now();
+      const MAX_LOCAL_PENDING_AGE_MS = 24 * 60 * 60 * 1000;
+
       setState((prev) => {
         const otherTxs = prev.transactions.filter((t) => t.walletAddress !== wallet.address);
+        const existingLocalTxs = prev.transactions.filter((t) => t.walletAddress === wallet.address);
+        // Keep in-flight SENDING, recent local PENDING not yet reported by node, and up to 10 recent FAILED logs
+        const preservedPending = existingLocalTxs.filter(
+          (t) =>
+            (t.status === 'SENDING' ||
+              (t.status === 'PENDING' && nowMs - (t.createdAtMs ?? nowMs) < MAX_LOCAL_PENDING_AGE_MS)) &&
+            !nodeAllHashes.has(t.txHash),
+        );
+        const preservedFailed = existingLocalTxs
+          .filter((t) => t.status === 'FAILED')
+          .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0))
+          .slice(0, 10);
+
         const otherHarv = prev.harvests.filter((h) => h.walletAddress !== wallet.address);
         return {
           ...prev,
           wallets: prev.wallets.map((w) => (w.address === wallet.address ? updatedWallet : w)),
-          transactions: [...otherTxs, ...mappedTxs],
+          transactions: [...otherTxs, ...preservedPending, ...unconfirmedTxs, ...preservedFailed, ...confirmedTxs],
           harvests: [...otherHarv, ...mappedHarvests],
         };
       });
@@ -1068,11 +1168,58 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!activeWallet || !activeWallet.encryptedPrivateKey) {
         return { ok: false, message: 'Wallet aktif tidak memiliki kunci privat (watch-only).' };
       }
-      const node = activeNode;
+      const targetNet = activeWallet.network;
+      const node =
+        activeNode && activeNode.online
+          ? activeNode
+          : stateRef.current.nodes
+              .filter((n) => n.network === targetNet && n.online)
+              .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999))[0] || activeNode;
       if (!node) return { ok: false, message: 'Tidak ada node NIS1 aktif.' };
+
+      const recipientNorm = NemAddressValidator.normalizeAddress(params.recipient);
+      const recipientNet = NemAddressValidator.detectNetwork(recipientNorm);
+      if (!recipientNet || recipientNet !== activeWallet.network) {
+        return {
+          ok: false,
+          message: `Alamat penerima tidak valid untuk jaringan ${activeWallet.network}.`,
+        };
+      }
 
       const micro = NemAddressValidator.parseXemToMicro(params.amountXemStr);
       if (!micro) return { ok: false, message: 'Jumlah XEM tidak valid.' };
+
+      const tempHash = `sending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const fallbackNemTs = Math.floor(Date.now() / 1000) - 1427587585;
+      const feeEstMicro = NemAddressValidator.calculateNis1FeeMicro(micro, params.message);
+      const direction: 'OUT' | 'SELF' = recipientNorm === activeWallet.address ? 'SELF' : 'OUT';
+      const nowMs = Date.now();
+
+      const pendingEntry: TransactionEntity = {
+        txHash: tempHash,
+        walletAddress: activeWallet.address,
+        direction,
+        counterparty: recipientNorm,
+        amountMicro: micro,
+        feeMicro: feeEstMicro,
+        message: params.message,
+        blockHeight: 0,
+        nemTimestamp: fallbackNemTs,
+        senderAddress: activeWallet.address,
+        recipientAddress: recipientNorm,
+        signerPublicKey: activeWallet.publicKey || '',
+        txType: 257,
+        deadline: fallbackNemTs + 3600,
+        status: 'SENDING',
+        statusNote: 'Menyiarkan ke node NIS1…',
+        createdAtMs: nowMs,
+      };
+
+      // Immediately record send activity in on-chain activity log
+      setState((prev) => ({
+        ...prev,
+        transactions: [pendingEntry, ...prev.transactions],
+      }));
 
       setIsBroadcasting(true);
       try {
@@ -1082,7 +1229,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const signed = NemCryptoEngine.buildAndSignTransfer({
           privateKeyHex: privHex,
           network: activeWallet.network,
-          recipientAddress: params.recipient,
+          recipientAddress: recipientNorm,
           amountMicro: micro,
           plainMessage: params.message,
           feeMicro,
@@ -1090,9 +1237,26 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         const res = await NemNisClient.announceTransaction(node.url, signed.dataHex, signed.signatureHex);
         if (res.code !== 1) {
-          return { ok: false, message: res.message || 'Transaksi ditolak node.' };
+          const errMsg = res.message || 'Transaksi ditolak node.';
+          setState((prev) => ({
+            ...prev,
+            transactions: prev.transactions.map((t) =>
+              t.txHash === tempHash
+                ? {
+                    ...t,
+                    feeMicro,
+                    nemTimestamp: nemTs,
+                    deadline: signed.deadline,
+                    signerPublicKey: signed.publicKeyHex,
+                    status: 'FAILED',
+                    statusNote: errMsg,
+                  }
+                : t,
+            ),
+          }));
+          return { ok: false, message: errMsg };
         }
-        const txHash = res.transactionHash?.data || '';
+        const txHash = res.transactionHash?.data || tempHash;
         if (txHash) {
           let seen = seenTxHashesRef.current.get(activeWallet.address);
           if (!seen) {
@@ -1101,15 +1265,43 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           seen.add(txHash);
         }
+        // Promote immediately to PENDING with real TXID
+        setState((prev) => ({
+          ...prev,
+          transactions: prev.transactions.map((t) =>
+            t.txHash === tempHash
+              ? {
+                  ...t,
+                  txHash,
+                  feeMicro,
+                  nemTimestamp: nemTs,
+                  deadline: signed.deadline,
+                  signerPublicKey: signed.publicKeyHex,
+                  status: 'PENDING',
+                  statusNote: 'Terkirim · Menunggu konfirmasi blok',
+                  createdAtMs: Date.now(),
+                }
+              : t,
+          ),
+        }));
         const prefs = stateRef.current.preferences;
         if (prefs.txNotificationsEnabled && prefs.txNotificationSoundEnabled) {
           TxSoundNotifier.playCoinOut();
         }
-        emitToast(`Koin Keluar: -${params.amountXemStr} XEM berhasil dikirim!`);
+        emitToast(`Terkirim: -${params.amountXemStr} XEM tercatat di Aktivitas On-Chain`);
         void syncWalletFromNode(node.url, activeWallet);
-        return { ok: true, message: 'Transaksi berhasil disiarkan!', txHash };
+        return { ok: true, message: 'Transaksi berhasil disiarkan & tercatat di Aktivitas On-Chain!', txHash };
       } catch (err) {
-        return { ok: false, message: err instanceof Error ? err.message : 'Gagal mengirim transaksi.' };
+        const errMsg = err instanceof Error ? err.message : 'Gagal mengirim transaksi.';
+        setState((prev) => ({
+          ...prev,
+          transactions: prev.transactions.map((t) =>
+            t.txHash === tempHash
+              ? { ...t, status: 'FAILED', statusNote: errMsg }
+              : t,
+          ),
+        }));
+        return { ok: false, message: errMsg };
       } finally {
         setIsBroadcasting(false);
       }
@@ -1147,34 +1339,115 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const broadcastSignedTransaction = useCallback(
     async (dataHex: string, signatureHex: string) => {
-      const node = activeNode;
+      const targetNet = activeWallet?.network || stateRef.current.preferences.selectedNetwork;
+      const node =
+        activeNode && activeNode.online
+          ? activeNode
+          : stateRef.current.nodes
+              .filter((n) => n.network === targetNet && n.online)
+              .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999))[0] || activeNode;
       if (!node) return { ok: false, message: 'Pilih node aktif terlebih dahulu.' };
       setIsBroadcasting(true);
+      let tempHash: string | null = null;
       try {
         const summary = NemCryptoEngine.verifySignedTransfer(dataHex, signatureHex);
         if (!summary.signatureValid) {
           return { ok: false, message: 'Tanda tangan transaksi tidak valid! Broadcast dibatalkan.' };
         }
+        let senderAddr = '';
+        try {
+          senderAddr = NemCryptoEngine.deriveAddressFromPublicKeyHex(summary.signerPublicKeyHex, summary.network);
+        } catch {
+          senderAddr = activeWallet?.address || '';
+        }
+        const recipNorm = NemAddressValidator.normalizeAddress(summary.recipientAddress);
+        const walletOwner = activeWallet?.address || senderAddr;
+        if (walletOwner) {
+          tempHash = `sending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const pendingEntry: TransactionEntity = {
+            txHash: tempHash,
+            walletAddress: walletOwner,
+            direction: recipNorm === senderAddr ? 'SELF' : 'OUT',
+            counterparty: recipNorm,
+            amountMicro: summary.amountMicro,
+            feeMicro: summary.feeMicro,
+            message: summary.plainMessage,
+            blockHeight: 0,
+            nemTimestamp: summary.nemTimestamp,
+            senderAddress: senderAddr,
+            recipientAddress: recipNorm,
+            signerPublicKey: summary.signerPublicKeyHex,
+            txType: 257,
+            deadline: summary.deadline,
+            status: 'SENDING',
+            statusNote: 'Menyiarkan transaksi offline ke node NIS1…',
+            createdAtMs: Date.now(),
+          };
+          setState((prev) => ({
+            ...prev,
+            transactions: [pendingEntry, ...prev.transactions],
+          }));
+        }
+
         const res = await NemNisClient.announceTransaction(node.url, dataHex, signatureHex);
-        if (res.code !== 1) return { ok: false, message: res.message || 'Broadcast ditolak node.' };
-        const txHash = res.transactionHash?.data || '';
-        if (txHash && activeWallet) {
-          let seen = seenTxHashesRef.current.get(activeWallet.address);
+        if (res.code !== 1) {
+          const errMsg = res.message || 'Broadcast ditolak node.';
+          if (tempHash) {
+            const targetHash = tempHash;
+            setState((prev) => ({
+              ...prev,
+              transactions: prev.transactions.map((t) =>
+                t.txHash === targetHash ? { ...t, status: 'FAILED', statusNote: errMsg } : t,
+              ),
+            }));
+          }
+          return { ok: false, message: errMsg };
+        }
+        const txHash = res.transactionHash?.data || tempHash || '';
+        if (txHash && walletOwner) {
+          let seen = seenTxHashesRef.current.get(walletOwner);
           if (!seen) {
             seen = new Set<string>();
-            seenTxHashesRef.current.set(activeWallet.address, seen);
+            seenTxHashesRef.current.set(walletOwner, seen);
           }
           seen.add(txHash);
+        }
+        if (tempHash) {
+          const targetHash = tempHash;
+          setState((prev) => ({
+            ...prev,
+            transactions: prev.transactions.map((t) =>
+              t.txHash === targetHash
+                ? {
+                    ...t,
+                    txHash,
+                    status: 'PENDING',
+                    statusNote: 'Terkirim · Menunggu konfirmasi blok',
+                    createdAtMs: Date.now(),
+                  }
+                : t,
+            ),
+          }));
         }
         const prefs = stateRef.current.preferences;
         if (prefs.txNotificationsEnabled && prefs.txNotificationSoundEnabled) {
           TxSoundNotifier.playCoinOut();
         }
-        emitToast('Signed TX (Koin Keluar) berhasil disiarkan ke node!');
+        emitToast('Signed TX berhasil disiarkan & tercatat di Aktivitas On-Chain!');
         if (activeWallet) void syncWalletFromNode(node.url, activeWallet);
-        return { ok: true, message: 'Berhasil disiarkan!', txHash };
+        return { ok: true, message: 'Berhasil disiarkan & tercatat di Aktivitas On-Chain!', txHash };
       } catch (err) {
-        return { ok: false, message: err instanceof Error ? err.message : 'Gagal broadcast.' };
+        const errMsg = err instanceof Error ? err.message : 'Gagal broadcast.';
+        if (tempHash) {
+          const targetHash = tempHash;
+          setState((prev) => ({
+            ...prev,
+            transactions: prev.transactions.map((t) =>
+              t.txHash === targetHash ? { ...t, status: 'FAILED', statusNote: errMsg } : t,
+            ),
+          }));
+        }
+        return { ok: false, message: errMsg };
       } finally {
         setIsBroadcasting(false);
       }
@@ -1489,6 +1762,46 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [updatePrefs]);
 
+  const enableBiometricLock = useCallback(
+    (credIdBase64: string) => {
+      const cur = stateRef.current.preferences;
+      const keepBackupType =
+        cur.walletLockType === 'PASSWORD' && cur.lockPasswordHash
+          ? 'PASSWORD'
+          : cur.walletLockType === 'PATTERN' && cur.lockPatternHash
+            ? 'PATTERN'
+            : 'BIOMETRIC';
+      updatePrefs({
+        walletLockEnabled: true,
+        walletLockType: keepBackupType,
+        lockBiometricEnabled: true,
+        lockBiometricCredId: credIdBase64,
+      });
+    },
+    [updatePrefs],
+  );
+
+  const disableBiometricLock = useCallback(() => {
+    const cur = stateRef.current.preferences;
+    const hasPassword = Boolean(cur.lockPasswordHash && cur.lockPasswordSalt);
+    const hasPattern = Boolean(cur.lockPatternHash && cur.lockPatternSalt);
+    if (hasPassword || hasPattern) {
+      updatePrefs({
+        lockBiometricEnabled: false,
+        lockBiometricCredId: '',
+        walletLockType: cur.walletLockType === 'BIOMETRIC' ? (hasPassword ? 'PASSWORD' : 'PATTERN') : cur.walletLockType,
+      });
+    } else {
+      updatePrefs({
+        walletLockEnabled: false,
+        walletLockType: 'NONE',
+        lockBiometricEnabled: false,
+        lockBiometricCredId: '',
+      });
+    }
+    emitToast('Sidik jari dinonaktifkan');
+  }, [emitToast, updatePrefs]);
+
   const disableWalletLock = useCallback(() => {
     updatePrefs({
       walletLockEnabled: false,
@@ -1498,6 +1811,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lockPatternHash: '',
       lockPatternSalt: '',
       lockBiometricEnabled: false,
+      lockBiometricCredId: '',
     });
     emitToast('Kunci aplikasi dinonaktifkan');
   }, [emitToast, updatePrefs]);
@@ -1566,7 +1880,114 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.clearInterval(timer);
   }, [isHydrated, state.preferences.autoCheckUpdatesEnabled, checkForAppUpdate]);
 
-  // Periodic background wallet & supernode payout auto-sync
+  // Always-online keep-alive heartbeat (20s): updates active node latency/block height and auto-fails over immediately on drop
+  useEffect(() => {
+    if (!isHydrated) return;
+
+    const runKeepAlive = async () => {
+      if (document.hidden || heartbeatInFlightRef.current || scanInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      const current = stateRef.current;
+      const targetNet = current.preferences.selectedNetwork;
+      const active =
+        current.nodes.find((n) => n.url === current.preferences.activeNodeUrl && n.network === targetNet) ||
+        current.nodes.find((n) => n.network === targetNet && n.online);
+
+      if (!active || !active.online) {
+        // No healthy active node — immediately scan and reconnect to best online node
+        scanInFlightRef.current = true;
+        try {
+          await scanNodesAndSync(true);
+        } finally {
+          scanInFlightRef.current = false;
+        }
+        return;
+      }
+
+      heartbeatInFlightRef.current = true;
+      try {
+        const probe = await NemNisClient.probeNode(active.url);
+        const now = Date.now();
+        if (probe.online) {
+          setState((prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) =>
+              n.url === active.url
+                ? {
+                    ...n,
+                    online: true,
+                    latencyMs: probe.latencyMs,
+                    blockHeight: probe.blockHeight || n.blockHeight,
+                    nodeVersion: probe.nodeVersion || n.nodeVersion,
+                    lastCheckedMs: now,
+                    statusMessage: 'Aktif',
+                    isTls: probe.isTls,
+                  }
+                : n,
+            ),
+          }));
+        } else {
+          // Active node dropped — mark offline and auto-failover immediately
+          setState((prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) =>
+              n.url === active.url
+                ? { ...n, online: false, lastCheckedMs: now, statusMessage: probe.statusMessage || 'Offline' }
+                : n,
+            ),
+          }));
+          if (!scanInFlightRef.current) {
+            scanInFlightRef.current = true;
+            try {
+              await scanNodesAndSync(true);
+            } finally {
+              scanInFlightRef.current = false;
+            }
+          }
+        }
+      } catch {
+        if (!scanInFlightRef.current) {
+          scanInFlightRef.current = true;
+          try {
+            await scanNodesAndSync(true);
+          } finally {
+            scanInFlightRef.current = false;
+          }
+        }
+      } finally {
+        heartbeatInFlightRef.current = false;
+      }
+    };
+
+    const onBrowserOnline = () => {
+      void refreshMarketPrices(true);
+      void runKeepAlive();
+    };
+    const onVisible = () => {
+      if (document.hidden) return;
+      const current = stateRef.current;
+      const active = current.nodes.find((n) => n.url === current.preferences.activeNodeUrl);
+      const stale = !active || !active.online || Date.now() - (active.lastCheckedMs || 0) > 20_000;
+      if (stale) {
+        void runKeepAlive();
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void runKeepAlive();
+    }, 20_000);
+    window.addEventListener('online', onBrowserOnline);
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onBrowserOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isHydrated, refreshMarketPrices, scanNodesAndSync]);
+
+  // Periodic background wallet & supernode payout auto-sync (auto-reconnects if offline)
   useEffect(() => {
     if (!isHydrated) return;
     const intervalSec = Math.max(30, Math.min(3600, state.preferences.syncIntervalSeconds || 60));
@@ -1578,6 +1999,11 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         current.nodes.find((n) => n.network === current.preferences.selectedNetwork && n.online);
       if (wallet && node) {
         void syncWalletFromNode(node.url, wallet);
+      } else if (!scanInFlightRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+        scanInFlightRef.current = true;
+        void scanNodesAndSync(true).finally(() => {
+          scanInFlightRef.current = false;
+        });
       }
       const now = Date.now();
       for (const rule of current.payoutRules) {
@@ -1589,7 +2015,31 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }, intervalSec * 1000);
     return () => window.clearInterval(timer);
-  }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode, syncPayoutRulesNow]);
+  }, [isHydrated, state.preferences.syncIntervalSeconds, syncWalletFromNode, syncPayoutRulesNow, scanNodesAndSync]);
+
+  // Fast confirmation polling (every 15s) while any transaction for the active wallet is PENDING
+  const hasPendingTx = useMemo(
+    () =>
+      Boolean(
+        activeWallet &&
+          state.transactions.some((t) => t.walletAddress === activeWallet.address && t.status === 'PENDING'),
+      ),
+    [activeWallet, state.transactions],
+  );
+  useEffect(() => {
+    if (!isHydrated || !hasPendingTx) return;
+    const timer = window.setInterval(() => {
+      const current = stateRef.current;
+      const wallet = current.wallets.find((w) => w.isActive) || current.wallets[0];
+      const node =
+        current.nodes.find((n) => n.url === current.preferences.activeNodeUrl && n.online) ||
+        current.nodes.find((n) => n.network === current.preferences.selectedNetwork && n.online);
+      if (wallet && node) {
+        void syncWalletFromNode(node.url, wallet);
+      }
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [isHydrated, hasPendingTx, syncWalletFromNode]);
 
   const value: VaultContextValue = {
     preferences: state.preferences,
@@ -1612,10 +2062,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     updateError,
     toastMessage,
     isHydrated,
+    isBrowserOnline,
+    onlineNodeCount,
     storageEncrypted,
     storageIntegrityWarning,
     emitToast,
     dismissToast,
+    dismissFailedTransaction,
     wipeAllLocalData,
     scanNodesAndSync,
     discoverNodesFromNemscan,
@@ -1653,6 +2106,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setFiatCurrency,
     enablePasswordLock,
     enablePatternLock,
+    enableBiometricLock,
+    disableBiometricLock,
     disableWalletLock,
     checkForAppUpdate,
   };

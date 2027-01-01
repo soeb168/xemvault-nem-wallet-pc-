@@ -19,6 +19,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   UserPlus,
+  Clock,
+  Loader2,
+  XCircle,
+  Trash2,
 } from 'lucide-react';
 import type { TransactionEntity } from '../core/types.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
@@ -53,6 +57,8 @@ export const WalletScreen: React.FC<{
   const [contactNote, setContactNote] = useState('');
 
   const isScanning = v.syncStatus.kind === 'scanning';
+  const isOnline = v.isBrowserOnline && Boolean(v.activeNode?.online);
+  const pendingCount = v.transactions.filter((t) => t.status === 'SENDING' || t.status === 'PENDING').length;
   const wallet = v.activeWallet;
   const currency = v.preferences.fiatCurrencyCode;
   const unitPrice = priceInCurrency(v.market, currency);
@@ -163,7 +169,11 @@ export const WalletScreen: React.FC<{
         className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors text-left cursor-pointer"
       >
         <div className="flex items-center gap-3 min-w-0">
-          <div className={`p-2 rounded-xl ${v.activeNode?.online ? 'bg-nem-teal-dark text-nem-teal' : 'bg-nem-gold-dark text-nem-gold'}`}>
+          <div
+            className={`p-2 rounded-xl ${
+              isOnline ? 'bg-nem-teal-dark text-nem-teal' : isScanning ? 'bg-nem-gold-dark text-nem-gold' : 'bg-vault-error-bg text-vault-error'
+            }`}
+          >
             <Server className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -171,12 +181,38 @@ export const WalletScreen: React.FC<{
               {isScanning ? 'Memindai node NIS1…' : v.activeNode?.name || 'Mencari node…'}
             </div>
             <div className="text-[11px] text-vault-text-secondary">
-              {v.activeNode?.isTls ? 'HTTPS/TLS' : 'HTTP'} · {v.activeNode?.online ? `${v.activeNode.latencyMs}ms` : 'Offline'} ·{' '}
+              {v.activeNode?.isTls ? 'HTTPS/TLS' : 'HTTP'} ·{' '}
+              {isOnline && v.activeNode
+                ? `${v.activeNode.latencyMs}ms · Blok #${v.activeNode.blockHeight}`
+                : !v.isBrowserOnline
+                  ? 'Tidak ada internet'
+                  : 'Offline'} ·{' '}
               {v.preferences.autoNodeEnabled ? 'Auto' : 'Manual'}
             </div>
           </div>
         </div>
-        <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+        <div className="flex items-center gap-2 shrink-0">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+              isOnline
+                ? 'bg-nem-teal-dark/90 border-nem-teal/40 text-nem-teal'
+                : isScanning && v.isBrowserOnline
+                  ? 'bg-nem-gold-dark/90 border-nem-gold/40 text-nem-gold'
+                  : 'bg-vault-error-bg border-vault-error/40 text-vault-error'
+            }`}
+          >
+            <span className="relative flex h-1.5 w-1.5">
+              {isOnline && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-nem-teal opacity-75" />}
+              <span
+                className={`relative inline-flex rounded-full h-1.5 w-1.5 ${
+                  isOnline ? 'bg-nem-teal' : isScanning && v.isBrowserOnline ? 'bg-nem-gold' : 'bg-vault-error'
+                }`}
+              />
+            </span>
+            {isOnline ? 'ONLINE' : isScanning && v.isBrowserOnline ? 'MEMINDAI' : 'OFFLINE'}
+          </span>
+          <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+        </div>
       </button>
 
       {/* Hero Balance Card */}
@@ -424,8 +460,26 @@ export const WalletScreen: React.FC<{
 
       {/* Activity List */}
       <div className="space-y-3 pt-1">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-vault-text">{s.onChainActivity}</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base font-bold text-vault-text">{s.onChainActivity}</h2>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                isOnline
+                  ? 'bg-nem-teal-dark/70 border-nem-teal/35 text-nem-teal'
+                  : 'bg-vault-error-bg border-vault-error/35 text-vault-error'
+              }`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-nem-teal' : 'bg-vault-error'}`} />
+              {isOnline ? 'Live Online' : 'Offline'}
+            </span>
+            {pendingCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-nem-gold-dark/80 border border-nem-gold/40 text-nem-gold">
+                <Clock className="w-3 h-3 animate-pulse" />
+                {pendingCount} Menunggu
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => onOpenSubScreen('payout')}
@@ -446,6 +500,10 @@ export const WalletScreen: React.FC<{
           <div className="space-y-2">
             {v.transactions.slice(0, 30).map((tx) => {
               const isIn = tx.direction === 'IN';
+              const txStatus = tx.status || 'CONFIRMED';
+              const isSending = txStatus === 'SENDING';
+              const isPending = txStatus === 'PENDING';
+              const isFailed = txStatus === 'FAILED';
               const savedCp = findContactByAddress(tx.counterparty);
               const senderNorm = NemAddressValidator.normalizeAddress(tx.senderAddress || '');
               const canQuickSaveSender =
@@ -458,7 +516,13 @@ export const WalletScreen: React.FC<{
               return (
                 <div
                   key={tx.txHash}
-                  className="w-full p-3.5 rounded-2xl bg-vault-card border border-vault-border hover:bg-vault-elevated transition-colors flex items-center justify-between gap-3"
+                  className={`w-full p-3.5 rounded-2xl bg-vault-card border hover:bg-vault-elevated transition-colors flex items-center justify-between gap-3 ${
+                    isFailed
+                      ? 'border-vault-error/35'
+                      : isSending || isPending
+                        ? 'border-nem-gold/40'
+                        : 'border-vault-border'
+                  }`}
                 >
                   <button
                     type="button"
@@ -467,18 +531,62 @@ export const WalletScreen: React.FC<{
                   >
                     <div
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        isIn ? 'bg-nem-teal-dark text-nem-teal' : 'bg-nem-gold-dark text-nem-gold'
+                        isFailed
+                          ? 'bg-vault-error-bg text-vault-error'
+                          : isSending || isPending
+                            ? 'bg-nem-gold-dark text-nem-gold'
+                            : isIn
+                              ? 'bg-nem-teal-dark text-nem-teal'
+                              : 'bg-nem-gold-dark text-nem-gold'
                       }`}
                     >
-                      {isIn ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
+                      {isSending ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : isPending ? (
+                        <Clock className="w-4 h-4" />
+                      ) : isFailed ? (
+                        <XCircle className="w-4 h-4" />
+                      ) : isIn ? (
+                        <ArrowDownLeft className="w-4 h-4" />
+                      ) : (
+                        <ArrowUpRight className="w-4 h-4" />
+                      )}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-vault-text truncate">
-                        {isIn ? 'Terima XEM' : tx.direction === 'SELF' ? 'Self Transfer' : 'Kirim XEM'}
-                        {savedCp ? <span className="text-nem-cyan font-medium"> · {savedCp.name}</span> : null}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-sm font-semibold text-vault-text truncate">
+                          {isIn ? 'Terima XEM' : tx.direction === 'SELF' ? 'Self Transfer' : 'Kirim XEM'}
+                          {savedCp ? <span className="text-nem-cyan font-medium"> · {savedCp.name}</span> : null}
+                        </span>
+                        {isSending && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-nem-cyan-dark text-nem-cyan text-[10px] font-semibold">
+                            Mengirim…
+                          </span>
+                        )}
+                        {isPending && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-nem-gold-dark text-nem-gold text-[10px] font-semibold">
+                            Menunggu Konfirmasi
+                          </span>
+                        )}
+                        {isFailed && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-vault-error-bg text-vault-error text-[10px] font-semibold">
+                            Gagal Kirim
+                          </span>
+                        )}
+                        {txStatus === 'CONFIRMED' && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-nem-teal-dark/70 text-nem-teal text-[10px] font-semibold">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            Terkonfirmasi
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-vault-text-secondary font-mono truncate">
-                        {NemAddressValidator.shortenAddress(tx.counterparty)} · {NemAddressValidator.formatNemTimestamp(tx.nemTimestamp)}
+                        {NemAddressValidator.shortenAddress(tx.counterparty)} ·{' '}
+                        {isPending && !tx.blockHeight
+                          ? 'Mempool'
+                          : isFailed && tx.statusNote
+                            ? tx.statusNote
+                            : NemAddressValidator.formatNemTimestamp(tx.nemTimestamp)}
                       </div>
                     </div>
                   </button>
@@ -486,11 +594,23 @@ export const WalletScreen: React.FC<{
                     <button
                       type="button"
                       onClick={() => setSelectedTx(tx)}
-                      className={`text-sm font-mono font-bold tabular-nums cursor-pointer ${isIn ? 'text-nem-teal' : 'text-vault-text'}`}
+                      className={`text-sm font-mono font-bold tabular-nums cursor-pointer ${
+                        isFailed ? 'text-vault-error line-through opacity-80' : isIn ? 'text-nem-teal' : 'text-vault-text'
+                      }`}
                     >
                       {isIn ? '+' : '-'}
                       {NemAddressValidator.formatMicroXem(tx.amountMicro, 4)}
                     </button>
+                    {isFailed && (
+                      <button
+                        type="button"
+                        onClick={() => v.dismissFailedTransaction(tx.txHash)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-vault-error-bg border border-vault-error/30 text-[10px] font-semibold text-vault-error hover:opacity-90 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
                     {canQuickSaveSender && (
                       <button
                         type="button"
@@ -600,6 +720,17 @@ export const WalletScreen: React.FC<{
           const recipNorm = NemAddressValidator.normalizeAddress(selectedTx.recipientAddress || '');
           const recipValid = Boolean(recipNorm) && Boolean(NemAddressValidator.detectNetwork(recipNorm));
           const savedRecip = recipValid ? findContactByAddress(recipNorm) : null;
+          const txStatus = selectedTx.status || 'CONFIRMED';
+          const statusLabel =
+            txStatus === 'SENDING'
+              ? 'Mengirim ke node NIS1…'
+              : txStatus === 'PENDING'
+                ? 'Menunggu Konfirmasi (Mempool)'
+                : txStatus === 'FAILED'
+                  ? 'Gagal Kirim'
+                  : selectedTx.blockHeight > 0
+                    ? `Terkonfirmasi (Blok #${selectedTx.blockHeight})`
+                    : 'Terkonfirmasi';
           return (
             <div className="space-y-3 text-xs">
               <div className="p-3.5 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between">
@@ -607,6 +738,32 @@ export const WalletScreen: React.FC<{
                 <span className="text-base font-mono font-bold text-nem-teal">
                   {NemAddressValidator.formatMicroXem(selectedTx.amountMicro, 6, true)}
                 </span>
+              </div>
+              <div
+                className={`p-3 rounded-xl border flex items-start justify-between gap-2 ${
+                  txStatus === 'FAILED'
+                    ? 'bg-vault-error-bg border-vault-error/35 text-vault-error'
+                    : txStatus === 'PENDING' || txStatus === 'SENDING'
+                      ? 'bg-nem-gold-dark/50 border-nem-gold/40 text-nem-gold'
+                      : 'bg-nem-teal-dark/50 border-nem-teal/40 text-nem-teal'
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <div className="font-bold">{statusLabel}</div>
+                  {selectedTx.statusNote && <div className="text-[11px] opacity-90">{selectedTx.statusNote}</div>}
+                </div>
+                {txStatus === 'FAILED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      v.dismissFailedTransaction(selectedTx.txHash);
+                      setSelectedTx(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-vault-error/15 border border-vault-error/40 text-[11px] font-semibold cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" /> Hapus
+                  </button>
+                )}
               </div>
               {[
                 { label: 'TXID / Hash', value: selectedTx.txHash },
@@ -620,7 +777,7 @@ export const WalletScreen: React.FC<{
                 },
                 { label: 'Public Key Signer', value: selectedTx.signerPublicKey || '—' },
                 { label: 'Biaya Jaringan', value: NemAddressValidator.formatMicroXem(selectedTx.feeMicro, 6, true) },
-                { label: 'Blok', value: `#${selectedTx.blockHeight}` },
+                { label: 'Blok', value: selectedTx.blockHeight > 0 ? `#${selectedTx.blockHeight}` : 'Menunggu blok' },
                 { label: 'Waktu', value: NemAddressValidator.formatNemTimestamp(selectedTx.nemTimestamp) },
                 { label: 'Pesan', value: selectedTx.message || '(tanpa pesan)' },
               ].map((row) => (

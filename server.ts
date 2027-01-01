@@ -19,7 +19,7 @@ const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? 
 const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
 const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '2.2.0';
+const SERVER_VERSION = '2.3.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
@@ -125,6 +125,8 @@ function formatFetchError(err: unknown): string {
   return err.message;
 }
 
+const dnsPublicIpCache = new Map<string, { ips: Array<{ address: string; family: 4 | 6 }>; expiresAtMs: number }>();
+
 async function resolvePublicIps(hostname: string): Promise<Array<{ address: string; family: 4 | 6 }>> {
   const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (isBlockedHost(clean)) {
@@ -133,6 +135,10 @@ async function resolvePublicIps(hostname: string): Promise<Array<{ address: stri
   const ipKind = net.isIP(clean);
   if (ipKind !== 0) {
     return [{ address: clean, family: ipKind === 6 ? 6 : 4 }];
+  }
+  const cachedDns = dnsPublicIpCache.get(clean);
+  if (cachedDns && cachedDns.expiresAtMs > Date.now() && cachedDns.ips.length > 0) {
+    return cachedDns.ips;
   }
   const records = await dns.lookup(clean, { all: true, verbatim: true });
   if (!records.length) {
@@ -144,9 +150,17 @@ async function resolvePublicIps(hostname: string): Promise<Array<{ address: stri
     }
   }
   // Sort IPv4 first to avoid broken IPv6 routes on some cloud/ISP networks
-  return records
+  const resolved = records
     .map((r) => ({ address: r.address, family: (r.family === 6 ? 6 : 4) as 4 | 6 }))
     .sort((a, b) => a.family - b.family);
+  if (dnsPublicIpCache.size > 200) {
+    const now = Date.now();
+    for (const [k, v] of dnsPublicIpCache) {
+      if (now >= v.expiresAtMs) dnsPublicIpCache.delete(k);
+    }
+  }
+  dnsPublicIpCache.set(clean, { ips: resolved, expiresAtMs: Date.now() + 60_000 });
+  return resolved;
 }
 
 async function assertPublicDnsHost(hostname: string): Promise<void> {
@@ -521,9 +535,12 @@ async function startServer() {
   const exchangePublicHits = new Map<string, { count: number; resetMs: number }>();
   const exchangePrivateHits = new Map<string, { count: number; resetMs: number }>();
   const contactHits = new Map<string, { count: number; resetMs: number }>();
-  const exchangePublicCache = new Map<string, { status: number; text: string; expiresAtMs: number }>();
+  const exchangePublicCache = new Map<
+    string,
+    { status: number; text: string; expiresAtMs: number; staleUntilMs: number }
+  >();
   const exchangeInFlight = new Map<string, Promise<ExchangeHttpResult>>();
-  const MAX_CACHE_ENTRIES = 200;
+  const MAX_CACHE_ENTRIES = 250;
 
   const checkRate = (bucket: Map<string, { count: number; resetMs: number }>, key: string, max: number, windowMs: number) => {
     const now = Date.now();
@@ -750,18 +767,37 @@ async function startServer() {
       const targetIps = await resolvePublicIps(parsedTarget.hostname);
       const startMs = Date.now();
       const timeoutMs = apiPath.startsWith('/heartbeat') || apiPath.startsWith('/chain/height') ? 4000 : 7500;
-      const upstream = await pinnedHttpRequest({
-        url: parsedTarget,
-        targetIp: targetIps[0],
-        method: upperMethod,
-        headers: {
-          Accept: 'application/json',
-          ...(upperMethod === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body: upperMethod === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
-        timeoutMs,
-        maxBytes: 2_000_000,
-      });
+      const canRetryNis = upperMethod === 'GET';
+      const maxNisAttempts = canRetryNis ? Math.min(2, Math.max(1, targetIps.length + 1)) : 1;
+      let upstream: PinnedHttpResult | null = null;
+      let lastNisErr: unknown = null;
+      for (let attempt = 1; attempt <= maxNisAttempts; attempt++) {
+        const ip = targetIps[(attempt - 1) % targetIps.length];
+        try {
+          upstream = await pinnedHttpRequest({
+            url: parsedTarget,
+            targetIp: ip,
+            method: upperMethod,
+            headers: {
+              Accept: 'application/json',
+              ...(upperMethod === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+            },
+            body: upperMethod === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
+            timeoutMs,
+            maxBytes: 2_000_000,
+          });
+          break;
+        } catch (nisErr) {
+          lastNisErr = nisErr;
+          if (attempt < maxNisAttempts) {
+            await new Promise((r) => setTimeout(r, 180));
+            continue;
+          }
+        }
+      }
+      if (!upstream) {
+        throw lastNisErr instanceof Error ? lastNisErr : new Error('Node unreachable');
+      }
       const latencyMs = Math.max(1, Date.now() - startMs);
       const text = upstream.text;
       let parsed: unknown = null;
@@ -1021,17 +1057,17 @@ async function startServer() {
         }
       }
 
-      // Check short-TTL cache for unsigned public market GET requests before consuming rate budget
+      // Check short-TTL cache for unsigned public market GET requests (keep stale snapshot up to 10 min for zero-panic failover)
       const cacheTtlMs = getPublicMarketCacheTtlMs(parsed, upperMethod, hasAuthHeaders);
       const cacheKey = cacheTtlMs > 0 ? parsed.toString() : '';
-      if (cacheKey) {
-        const cached = exchangePublicCache.get(cacheKey);
-        if (cached && cached.expiresAtMs > Date.now()) {
+      const staleSnapshot = cacheKey ? exchangePublicCache.get(cacheKey) : undefined;
+      if (cacheKey && staleSnapshot) {
+        if (staleSnapshot.expiresAtMs > Date.now()) {
           res.setHeader('X-XemVault-Cache', 'HIT');
-          res.status(cached.status).type('application/json').send(cached.text || '{}');
+          res.status(staleSnapshot.status).type('application/json').send(staleSnapshot.text || '{}');
           return;
         }
-        if (cached) {
+        if (Date.now() >= staleSnapshot.staleUntilMs) {
           exchangePublicCache.delete(cacheKey);
         }
       }
@@ -1053,23 +1089,36 @@ async function startServer() {
         return;
       }
 
-      const executeUpstream = async (): Promise<ExchangeHttpResult> => {
-        // Rotate across validated public IPs on transient socket resets (including read ECONNRESET)
-        const maxAttempts = upperMethod === 'GET' ? Math.max(3, Math.min(4, publicIps.length)) : 2;
+      const executeUpstream = async (): Promise<{ result: ExchangeHttpResult; cacheTag: 'LIVE' | 'STALE' }> => {
+        // Rotate across validated public IPs with fast jittered backoff on ECONNRESET / transient 502-504
+        const maxAttempts = upperMethod === 'GET' ? Math.max(3, Math.min(4, publicIps.length + 1)) : 2;
+        const perAttemptTimeoutMs = upperMethod === 'GET' ? 6500 : 12_000;
         let result: ExchangeHttpResult | null = null;
         let lastErr: unknown = null;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           const targetIp = publicIps[(attempt - 1) % publicIps.length];
           try {
-            result = await exchangeHttpsRequest({
+            const candidate = await exchangeHttpsRequest({
               url: parsed,
               targetIp,
               method: upperMethod,
               headers: safeHeaders,
               body: upperMethod === 'POST' ? body : undefined,
-              timeoutMs: 15000,
+              timeoutMs: perAttemptTimeoutMs,
               maxBytes: 1_500_000,
             });
+            // Retry safe GET requests when exchange edge returns transient 502/503/504
+            if (
+              upperMethod === 'GET' &&
+              attempt < maxAttempts &&
+              (candidate.status === 502 || candidate.status === 503 || candidate.status === 504)
+            ) {
+              const jitter = Math.floor(Math.random() * 120);
+              const delayMs = (attempt === 1 ? 180 : attempt === 2 ? 420 : 850) + jitter;
+              await new Promise((r) => setTimeout(r, delayMs));
+              continue;
+            }
+            result = candidate;
             break;
           } catch (fetchErr) {
             lastErr = fetchErr;
@@ -1091,21 +1140,48 @@ async function startServer() {
               msg.includes('aborted') ||
               msg.includes('timeout');
             if (attempt < maxAttempts && transient) {
-              const delayMs = attempt === 1 ? 250 : attempt === 2 ? 600 : 1100;
+              const jitter = Math.floor(Math.random() * 120);
+              const delayMs = (attempt === 1 ? 180 : attempt === 2 ? 420 : 850) + jitter;
               await new Promise((r) => setTimeout(r, delayMs));
               continue;
+            }
+            // Fall back to recent stale public snapshot if exchange momentarily reset the connection
+            if (cacheKey && staleSnapshot && staleSnapshot.staleUntilMs > Date.now() && staleSnapshot.text) {
+              return {
+                result: { status: staleSnapshot.status, text: staleSnapshot.text },
+                cacheTag: 'STALE',
+              };
             }
             throw fetchErr;
           }
         }
         if (!result) {
+          if (cacheKey && staleSnapshot && staleSnapshot.staleUntilMs > Date.now() && staleSnapshot.text) {
+            return {
+              result: { status: staleSnapshot.status, text: staleSnapshot.text },
+              cacheTag: 'STALE',
+            };
+          }
           throw lastErr instanceof Error ? lastErr : new Error('Exchange unreachable');
         }
+        // Serve stale good snapshot if upstream returned 502/503/504 after all GET retries
+        if (
+          cacheKey &&
+          staleSnapshot &&
+          staleSnapshot.staleUntilMs > Date.now() &&
+          staleSnapshot.text &&
+          (result.status === 502 || result.status === 503 || result.status === 504)
+        ) {
+          return {
+            result: { status: staleSnapshot.status, text: staleSnapshot.text },
+            cacheTag: 'STALE',
+          };
+        }
         if (cacheKey && result.status === 200 && result.text) {
+          const now = Date.now();
           if (exchangePublicCache.size >= MAX_CACHE_ENTRIES) {
-            const now = Date.now();
             for (const [k, v] of exchangePublicCache) {
-              if (now >= v.expiresAtMs) exchangePublicCache.delete(k);
+              if (now >= v.staleUntilMs) exchangePublicCache.delete(k);
             }
             if (exchangePublicCache.size >= MAX_CACHE_ENTRIES) {
               const oldest = exchangePublicCache.keys().next().value;
@@ -1115,29 +1191,39 @@ async function startServer() {
           exchangePublicCache.set(cacheKey, {
             status: result.status,
             text: result.text,
-            expiresAtMs: Date.now() + cacheTtlMs,
+            expiresAtMs: now + cacheTtlMs,
+            staleUntilMs: now + 600_000, // 10 min stale-if-error shield
           });
         }
-        return result;
+        return { result, cacheTag: 'LIVE' };
       };
 
       let result: ExchangeHttpResult;
+      let cacheTag: 'LIVE' | 'COALESCED' | 'STALE' = 'LIVE';
       if (cacheKey) {
         const pending = exchangeInFlight.get(cacheKey);
         if (pending) {
           result = await pending;
-          res.setHeader('X-XemVault-Cache', 'COALESCED');
+          cacheTag = 'COALESCED';
         } else {
-          const reqPromise = executeUpstream().finally(() => {
-            exchangeInFlight.delete(cacheKey);
-          });
+          const reqPromise = executeUpstream()
+            .then((out) => {
+              cacheTag = out.cacheTag;
+              return out.result;
+            })
+            .finally(() => {
+              exchangeInFlight.delete(cacheKey);
+            });
           exchangeInFlight.set(cacheKey, reqPromise);
           result = await reqPromise;
         }
       } else {
-        result = await executeUpstream();
+        const out = await executeUpstream();
+        result = out.result;
+        cacheTag = out.cacheTag;
       }
 
+      res.setHeader('X-XemVault-Cache', cacheTag);
       if (result.status === 429) {
         res.setHeader('Retry-After', '5');
       }

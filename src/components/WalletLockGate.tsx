@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, Delete } from 'lucide-react';
+import { Lock, ShieldCheck, Delete, Fingerprint } from 'lucide-react';
 import type { VaultPreferences } from '../core/types.ts';
 import { WalletLockManager } from '../core/security/walletLockManager.ts';
+import { BiometricAuth } from '../core/security/biometricAuth.ts';
 
 export const PatternGrid: React.FC<{
   selected: number[];
@@ -70,6 +71,27 @@ export const WalletLockGate: React.FC<{
   const [lockedUntilMs, setLockedUntilMs] = useState(0);
 
   const isPattern = prefs.walletLockType === 'PATTERN';
+  const hasBiometric = Boolean(prefs.lockBiometricEnabled && prefs.lockBiometricCredId);
+  const isBiometricOnly =
+    prefs.walletLockType === 'BIOMETRIC' ||
+    (!prefs.lockPasswordHash && !prefs.lockPatternHash && hasBiometric);
+
+  const handleBiometricUnlock = async () => {
+    setError('');
+    setChecking(true);
+    try {
+      const res = await BiometricAuth.verifyFingerprint(prefs.lockBiometricCredId);
+      if (res.ok) {
+        setFailedAttempts(0);
+        setLockedUntilMs(0);
+        onUnlocked();
+      } else {
+        setError(res.message);
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const handleUnlock = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -119,47 +141,82 @@ export const WalletLockGate: React.FC<{
           </div>
           <h1 className="text-xl font-bold text-vault-text">XemVault Terkunci</h1>
           <p className="text-xs text-vault-text-secondary">
-            {isPattern
-              ? 'Masukkan urutan titik pola 3×3 Anda untuk membuka brankas wallet.'
-              : 'Masukkan password wallet Anda (PBKDF2-HMAC-SHA256) untuk melanjutkan.'}
+            {isBiometricOnly
+              ? 'Tempelkan sidik jari pemilik untuk membuka brankas wallet.'
+              : isPattern
+                ? `Masukkan urutan titik pola 3×3${hasBiometric ? ' atau gunakan sidik jari' : ''} untuk membuka brankas wallet.`
+                : `Masukkan password wallet${hasBiometric ? ' atau gunakan sidik jari' : ''} untuk melanjutkan.`}
           </p>
         </div>
 
-        <form onSubmit={handleUnlock} className="space-y-4">
-          {isPattern ? (
-            <PatternGrid selected={pattern} onChange={setPattern} disabled={checking} />
-          ) : (
-            <div className="space-y-2">
-              <label className="text-xs font-medium text-vault-text-secondary block">Password Wallet</label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-vault-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Masukkan password…"
-                  autoFocus
-                  className="w-full pl-10 pr-4 py-3 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
-                />
+        {hasBiometric && (
+          <div className="space-y-3">
+            <button
+              type="button"
+              disabled={checking}
+              onClick={() => void handleBiometricUnlock()}
+              className="w-full py-3.5 rounded-xl bg-nem-teal text-slate-950 font-bold text-sm hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Fingerprint className="w-5 h-5" />
+              <span>{checking ? 'Memindai Sidik Jari…' : 'Buka dengan Sidik Jari'}</span>
+            </button>
+            {!isBiometricOnly && (
+              <div className="flex items-center gap-2 text-[10px] text-vault-text-tertiary uppercase tracking-wider">
+                <span className="h-px flex-1 bg-vault-border" />
+                <span>atau gunakan {isPattern ? 'pola' : 'password'}</span>
+                <span className="h-px flex-1 bg-vault-border" />
               </div>
-            </div>
-          )}
+            )}
+          </div>
+        )}
 
-          {error && (
-            <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
-              {error}
-            </div>
-          )}
+        {isBiometricOnly && error && (
+          <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
+            {error}
+          </div>
+        )}
 
-          <button
-            type="submit"
-            disabled={checking || (isPattern ? pattern.length < 4 : !password)}
-            className="w-full py-3 rounded-xl bg-nem-teal text-slate-950 font-semibold text-sm hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            <span>{checking ? 'Memverifikasi…' : 'Buka XemVault'}</span>
-          </button>
-        </form>
+        {!isBiometricOnly && (
+          <form onSubmit={handleUnlock} className="space-y-4">
+            {isPattern ? (
+              <PatternGrid selected={pattern} onChange={setPattern} disabled={checking} />
+            ) : (
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-vault-text-secondary block">Password Wallet</label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-vault-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Masukkan password…"
+                    autoFocus={!hasBiometric}
+                    className="w-full pl-10 pr-4 py-3 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+                  />
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <div className="p-3 rounded-xl bg-vault-error-bg border border-vault-error/30 text-xs text-vault-error">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={checking || (isPattern ? pattern.length < 4 : !password)}
+              className={`w-full py-3 rounded-xl font-semibold text-sm hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2 cursor-pointer ${
+                hasBiometric
+                  ? 'bg-vault-card border border-vault-border text-vault-text hover:bg-vault-elevated'
+                  : 'bg-nem-teal text-slate-950'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{checking ? 'Memverifikasi…' : 'Buka XemVault'}</span>
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

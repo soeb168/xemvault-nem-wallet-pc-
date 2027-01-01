@@ -11,6 +11,8 @@ import {
   Clock,
   Activity,
   Search,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
   ExchangeBalance,
@@ -41,6 +43,10 @@ import { getLocalizedStrings } from '../core/i18n/localizedStrings.ts';
 import { CopyInlineButton, ModalSheet, SectionHeader, VaultCard } from '../components/Common.tsx';
 
 type ChartMode = 'DEPTH' | 'CANDLE' | 'LINE';
+type ExchangeConnStatus = 'CONNECTING' | 'ONLINE' | 'RETRYING' | 'COOLDOWN' | 'OFFLINE';
+type RefreshMode = 'FAST' | 'NORMAL' | 'MANUAL';
+
+const NATIVE_CANDLE_EXCHANGES: ReadonlySet<ExchangeId> = new Set(['POLONIEX', 'GATE_IO', 'BITBNS']);
 
 const INTERVAL_OPTIONS: Array<{ id: CandleInterval; label: string }> = [
   { id: '15m', label: '15m' },
@@ -584,8 +590,14 @@ export const TradingScreen: React.FC = () => {
   const [bookSideFilter, setBookSideFilter] = useState<'BOTH' | 'BIDS' | 'ASKS'>('BOTH');
   const [bottomTab, setBottomTab] = useState<'ORDERS' | 'BALANCES' | 'TRADES' | 'API'>('ORDERS');
   const [customPairInput, setCustomPairInput] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [refreshMode, setRefreshMode] = useState<RefreshMode>('FAST');
   const [lastUpdatedMs, setLastUpdatedMs] = useState<number>(0);
+  const [lastAccountUpdatedMs, setLastAccountUpdatedMs] = useState<number>(0);
+  const [connStatus, setConnStatus] = useState<ExchangeConnStatus>('CONNECTING');
+  const [latencyMs, setLatencyMs] = useState<number>(0);
+  const [isStaleData, setIsStaleData] = useState<boolean>(false);
+  const [cooldownUntilMs, setCooldownUntilMs] = useState<number>(0);
+  const [cooldownRemainingSec, setCooldownRemainingSec] = useState<number>(0);
 
   const [tradeLimits, setTradeLimits] = useState<ExchangeTradeLimits | null>(null);
   const [balances, setBalances] = useState<ExchangeBalance[]>([]);
@@ -609,7 +621,12 @@ export const TradingScreen: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const marketReqIdRef = useRef(0);
+  const marketInFlightRef = useRef(false);
+  const accountInFlightRef = useRef(false);
+  const pollTickRef = useRef(0);
+  const lastTradesRef = useRef<ExchangeTrade[]>([]);
   const rateLimitCooldownUntilRef = useRef(0);
+  const hadDataRef = useRef(false);
 
   const meta = EXCHANGE_META[exchange];
   const { keyField, secretField } = getCredFields(exchange);
@@ -632,6 +649,15 @@ export const TradingScreen: React.FC = () => {
     setPriceInput('');
     setQtyInput('');
     setErrorMsg(null);
+    setLastUpdatedMs(0);
+    setLastAccountUpdatedMs(0);
+    setLatencyMs(0);
+    setIsStaleData(false);
+    setConnStatus(v.isBrowserOnline ? 'CONNECTING' : 'OFFLINE');
+    hadDataRef.current = false;
+    lastTradesRef.current = [];
+    pollTickRef.current = 0;
+    marketInFlightRef.current = false;
   };
 
   const handleSelectSymbol = (nextSymbol: string) => {
@@ -646,6 +672,13 @@ export const TradingScreen: React.FC = () => {
     setPriceInput('');
     setQtyInput('');
     setErrorMsg(null);
+    setLastUpdatedMs(0);
+    setIsStaleData(false);
+    setConnStatus(v.isBrowserOnline ? 'CONNECTING' : 'OFFLINE');
+    hadDataRef.current = false;
+    lastTradesRef.current = [];
+    pollTickRef.current = 0;
+    marketInFlightRef.current = false;
   };
 
   const refreshPublicIp = useCallback(async () => {
@@ -676,103 +709,260 @@ export const TradingScreen: React.FC = () => {
   }, [keyField, secretField, v.preferences]);
 
   const refreshMarket = useCallback(
-    async (silent = false) => {
+    async (silent = false, includeCandles = true) => {
+      if (!v.isBrowserOnline) {
+        setConnStatus('OFFLINE');
+        if (!silent) setErrorMsg('Koneksi internet perangkat sedang offline.');
+        return;
+      }
+      if (silent && marketInFlightRef.current) return;
+
       const reqId = ++marketReqIdRef.current;
+      marketInFlightRef.current = true;
       if (!silent) {
         setLoadingMarket(true);
+        setConnStatus(hadDataRef.current ? 'RETRYING' : 'CONNECTING');
         setErrorMsg(null);
       }
+
       try {
-        const creds = await loadDecryptedCreds();
-        const [tickerRes, obRes, limRes, tradesRes] = await Promise.allSettled([
-          ExchangeTradingClient.fetchTicker(exchange, symbol, creds),
-          ExchangeTradingClient.fetchOrderBook(exchange, symbol, creds),
-          ExchangeTradingClient.fetchTradeLimits(exchange, symbol),
-          ExchangeTradingClient.fetchRecentTrades(exchange, symbol),
+        // Avoid Web Crypto decrypt overhead on public market endpoints (only Bitbns supports optional key fallback)
+        const creds = exchange === 'BITBNS' ? await loadDecryptedCreds() : null;
+        const hasNativeCandles = NATIVE_CANDLE_EXCHANGES.has(exchange);
+
+        const tickerPromise = ExchangeTradingClient.fetchTicker(exchange, symbol, creds);
+        const obPromise = ExchangeTradingClient.fetchOrderBook(exchange, symbol, creds);
+        const limPromise = ExchangeTradingClient.fetchTradeLimits(exchange, symbol);
+        const tradesPromise = ExchangeTradingClient.fetchRecentTrades(exchange, symbol);
+        const candlePromise =
+          includeCandles && hasNativeCandles
+            ? ExchangeTradingClient.fetchCandles(exchange, symbol, interval, lastTradesRef.current)
+            : null;
+
+        const [tickerRes, obRes, limRes, tradesRes, candleRes] = await Promise.allSettled([
+          tickerPromise,
+          obPromise,
+          limPromise,
+          tradesPromise,
+          candlePromise ? candlePromise : Promise.resolve(null),
         ]);
 
         if (reqId !== marketReqIdRef.current) return;
 
-        const nextTrades = tradesRes.status === 'fulfilled' ? tradesRes.value : [];
-        if (tradesRes.status === 'fulfilled') setTrades(nextTrades);
+        const nextTrades = tradesRes.status === 'fulfilled' ? tradesRes.value : lastTradesRef.current;
+        if (tradesRes.status === 'fulfilled') {
+          lastTradesRef.current = tradesRes.value;
+          setTrades(tradesRes.value);
+        }
         if (tickerRes.status === 'fulfilled') setTicker(tickerRes.value);
         if (obRes.status === 'fulfilled') setOrderBook(obRes.value);
-        if (limRes.status === 'fulfilled') setTradeLimits(limRes.value);
+        if (limRes.status === 'fulfilled' && limRes.value) setTradeLimits(limRes.value);
 
-        const candleData = await ExchangeTradingClient.fetchCandles(exchange, symbol, interval, nextTrades);
-        if (reqId !== marketReqIdRef.current) return;
-        setCandles(candleData);
+        if (hasNativeCandles) {
+          if (candleRes.status === 'fulfilled' && Array.isArray(candleRes.value)) {
+            setCandles(candleRes.value);
+          }
+        } else if (includeCandles || tradesRes.status === 'fulfilled') {
+          const fallbackCandles = await ExchangeTradingClient.fetchCandles(
+            exchange,
+            symbol,
+            interval,
+            nextTrades,
+          );
+          if (reqId !== marketReqIdRef.current) return;
+          setCandles(fallbackCandles);
+        }
+
+        const measuredLatency = ExchangeTradingClient.getLastLatencyMs(exchange);
+        if (measuredLatency > 0) setLatencyMs(measuredLatency);
+        const cacheState = ExchangeTradingClient.getLastCacheState(exchange);
+        setIsStaleData(cacheState === 'STALE');
 
         const rejectedReasons = [tickerRes, obRes, tradesRes]
           .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
           .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
         const hit429 = rejectedReasons.some((m) => m.includes('429'));
         if (hit429) {
-          rateLimitCooldownUntilRef.current = Date.now() + 15_000;
+          const until = Date.now() + 12_000;
+          rateLimitCooldownUntilRef.current = until;
+          setCooldownUntilMs(until);
+          setConnStatus('COOLDOWN');
         }
 
-        if (tickerRes.status === 'rejected' && obRes.status === 'rejected') {
-          const msg =
-            tickerRes.reason instanceof Error ? tickerRes.reason.message : 'Gagal memuat data pasar';
-          setErrorMsg(msg);
+        const anyCoreOk = tickerRes.status === 'fulfilled' || obRes.status === 'fulfilled';
+        if (anyCoreOk) {
+          hadDataRef.current = true;
+          if (!hit429) {
+            rateLimitCooldownUntilRef.current = 0;
+            setCooldownUntilMs(0);
+            setConnStatus(cacheState === 'STALE' ? 'RETRYING' : 'ONLINE');
+          }
+          setLastUpdatedMs(Date.now());
+        } else if (!hit429) {
+          // If we already have valid data on screen, stay in calm RETRYING mode instead of jarring OFFLINE
+          setConnStatus(hadDataRef.current ? 'RETRYING' : 'OFFLINE');
+        }
+
+        if (!anyCoreOk) {
+          if (!hadDataRef.current) {
+            const msg =
+              tickerRes.status === 'rejected' && tickerRes.reason instanceof Error
+                ? tickerRes.reason.message
+                : obRes.status === 'rejected' && obRes.reason instanceof Error
+                  ? obRes.reason.message
+                  : 'Sedang menyambung ke server bursa…';
+            setErrorMsg(msg);
+          } else {
+            setErrorMsg(null);
+          }
         } else if (hit429) {
-          setErrorMsg(rejectedReasons.find((m) => m.includes('429')) || 'Batas permintaan bursa tercapai. Auto-refresh dijeda 15 detik.');
-        } else if (tickerRes.status === 'rejected' && !silent) {
+          setErrorMsg(
+            rejectedReasons.find((m) => m.includes('429')) ||
+              'Batas permintaan bursa tercapai. Menunggu cooldown otomatis 12 detik.',
+          );
+        } else if (cacheState === 'STALE') {
+          setErrorMsg(null);
+        } else if (tickerRes.status === 'rejected' && !silent && !hadDataRef.current) {
           setErrorMsg(tickerRes.reason instanceof Error ? tickerRes.reason.message : 'Ticker belum tersedia');
-        } else if (obRes.status === 'rejected' && !silent) {
+        } else if (obRes.status === 'rejected' && !silent && !hadDataRef.current) {
           setErrorMsg(obRes.reason instanceof Error ? obRes.reason.message : 'Order book belum tersedia');
         } else {
           setErrorMsg(null);
         }
-        setLastUpdatedMs(Date.now());
       } catch (err) {
         if (reqId !== marketReqIdRef.current) return;
-        const msg = err instanceof Error ? err.message : 'Gagal memuat data pasar';
+        const msg = err instanceof Error ? err.message : 'Sedang menyambung ulang ke bursa…';
         if (msg.includes('429')) {
-          rateLimitCooldownUntilRef.current = Date.now() + 15_000;
+          const until = Date.now() + 12_000;
+          rateLimitCooldownUntilRef.current = until;
+          setCooldownUntilMs(until);
+          setConnStatus('COOLDOWN');
+          setErrorMsg(msg);
+        } else {
+          setConnStatus(hadDataRef.current ? 'RETRYING' : 'OFFLINE');
+          if (!hadDataRef.current && !silent) setErrorMsg(msg);
         }
-        if (!silent || msg.includes('429')) setErrorMsg(msg);
       } finally {
-        if (reqId === marketReqIdRef.current && !silent) setLoadingMarket(false);
+        if (reqId === marketReqIdRef.current) {
+          marketInFlightRef.current = false;
+          if (!silent) setLoadingMarket(false);
+        }
       }
     },
-    [exchange, interval, loadDecryptedCreds, symbol],
+    [exchange, interval, loadDecryptedCreds, symbol, v.isBrowserOnline],
   );
 
-  const refreshAccount = useCallback(async () => {
-    const creds = await loadDecryptedCreds();
-    if (!creds) return;
-    setLoadingAccount(true);
-    setErrorMsg(null);
-    try {
-      const bals = await ExchangeTradingClient.fetchBalances(exchange, creds);
-      setBalances(bals);
-      const ords = await ExchangeTradingClient.fetchOpenOrders(exchange, creds, symbol);
-      setOpenOrders(ords);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal memuat saldo exchange';
-      setErrorMsg(msg);
-      if (ExchangeTradingClient.isIpWhitelistError(msg)) void refreshPublicIp();
-    } finally {
-      setLoadingAccount(false);
-    }
-  }, [exchange, loadDecryptedCreds, refreshPublicIp, symbol]);
+  const refreshAccount = useCallback(
+    async (silent = false) => {
+      if (!v.isBrowserOnline) return;
+      if (silent && accountInFlightRef.current) return;
+      const creds = await loadDecryptedCreds();
+      if (!creds) return;
+      accountInFlightRef.current = true;
+      if (!silent) {
+        setLoadingAccount(true);
+        setErrorMsg(null);
+      }
+      try {
+        const [bals, ords] = await Promise.all([
+          ExchangeTradingClient.fetchBalances(exchange, creds),
+          ExchangeTradingClient.fetchOpenOrders(exchange, creds, symbol),
+        ]);
+        setBalances(bals);
+        setOpenOrders(ords);
+        setLastAccountUpdatedMs(Date.now());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal memuat saldo exchange';
+        if (!silent) setErrorMsg(msg);
+        if (ExchangeTradingClient.isIpWhitelistError(msg)) void refreshPublicIp();
+      } finally {
+        accountInFlightRef.current = false;
+        if (!silent) setLoadingAccount(false);
+      }
+    },
+    [exchange, loadDecryptedCreds, refreshPublicIp, symbol, v.isBrowserOnline],
+  );
 
   useEffect(() => {
-    void refreshMarket(false);
+    void refreshMarket(false, true);
     void refreshPublicIp();
   }, [refreshMarket, refreshPublicIp]);
 
-  // Real-time periodic auto-refresh every 10s (respects 429 cooldown backoff)
+  // Automatically load exchange balances & open orders whenever API credentials are connected
   useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden && Date.now() >= rateLimitCooldownUntilRef.current) {
-        void refreshMarket(true);
+    if (!isConnected || !v.isBrowserOnline) return;
+    void refreshAccount(true);
+  }, [isConnected, exchange, symbol, v.isBrowserOnline, refreshAccount]);
+
+  // Countdown tick for 429 cooldown and automatic reconnect right after expiry
+  useEffect(() => {
+    if (cooldownUntilMs <= 0) {
+      setCooldownRemainingSec(0);
+      return;
+    }
+    const updateCountdown = () => {
+      const rem = Math.max(0, Math.ceil((cooldownUntilMs - Date.now()) / 1000));
+      setCooldownRemainingSec(rem);
+      if (rem === 0) {
+        rateLimitCooldownUntilRef.current = 0;
+        setCooldownUntilMs(0);
+        if (v.isBrowserOnline) {
+          void refreshMarket(true, false);
+        }
       }
-    }, 10_000);
+    };
+    updateCountdown();
+    const t = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(t);
+  }, [cooldownUntilMs, refreshMarket, v.isBrowserOnline]);
+
+  // Smooth responsive live polling (4s fast / 10s normal / manual), prevents ECONNRESET churn
+  useEffect(() => {
+    if (refreshMode === 'MANUAL') return;
+    const periodMs = refreshMode === 'FAST' ? 4_000 : 10_000;
+    const timer = window.setInterval(() => {
+      if (document.hidden || !v.isBrowserOnline) return;
+      if (Date.now() < rateLimitCooldownUntilRef.current) return;
+      pollTickRef.current += 1;
+      const shouldRefreshCandles =
+        refreshMode === 'FAST' ? pollTickRef.current % 4 === 0 : pollTickRef.current % 2 === 0;
+      void refreshMarket(true, shouldRefreshCandles);
+    }, periodMs);
     return () => window.clearInterval(timer);
-  }, [autoRefresh, refreshMarket]);
+  }, [refreshMode, refreshMarket, v.isBrowserOnline]);
+
+  // Keep private account balances & open orders live every 15s when connected
+  useEffect(() => {
+    if (!isConnected || refreshMode === 'MANUAL') return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && v.isBrowserOnline && Date.now() >= rateLimitCooldownUntilRef.current) {
+        void refreshAccount(true);
+      }
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [isConnected, refreshMode, refreshAccount, v.isBrowserOnline]);
+
+  // Instant reconnect when browser regains internet or tab becomes active again
+  useEffect(() => {
+    const handleReconnect = () => {
+      if (document.hidden) return;
+      if (navigator.onLine) {
+        void refreshMarket(true, true);
+        if (isConnected) void refreshAccount(true);
+      } else {
+        setConnStatus('OFFLINE');
+      }
+    };
+    const handleOffline = () => setConnStatus('OFFLINE');
+    window.addEventListener('online', handleReconnect);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleReconnect);
+    return () => {
+      window.removeEventListener('online', handleReconnect);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleReconnect);
+    };
+  }, [isConnected, refreshAccount, refreshMarket]);
 
   const saveApiKeys = async () => {
     const cleanKey = sanitizeCredInput(apiKeyInput);
@@ -823,7 +1013,7 @@ export const TradingScreen: React.FC = () => {
       );
       v.emitToast(`Order ${orderSide} ${meta.label} berhasil (ID: ${id})`);
       setQtyInput('');
-      await refreshAccount();
+      await Promise.all([refreshAccount(true), refreshMarket(true, false)]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal mengirim order';
       setErrorMsg(msg);
@@ -903,16 +1093,22 @@ export const TradingScreen: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setAutoRefresh((prev) => !prev)}
+              onClick={() =>
+                setRefreshMode((prev) => (prev === 'FAST' ? 'NORMAL' : prev === 'NORMAL' ? 'MANUAL' : 'FAST'))
+              }
               className={`px-2.5 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer ${
-                autoRefresh
+                refreshMode === 'FAST'
                   ? 'bg-nem-teal-dark border-nem-teal/40 text-nem-teal'
-                  : 'bg-vault-card border-vault-border text-vault-text-secondary'
+                  : refreshMode === 'NORMAL'
+                    ? 'bg-nem-cyan-dark border-nem-cyan/40 text-nem-cyan'
+                    : 'bg-vault-card border-vault-border text-vault-text-secondary'
               }`}
-              title="Auto-refresh data pasar tiap 10 detik"
+              title="Ubah kecepatan auto-refresh: Live 4d / Live 10d / Manual"
             >
               <Activity className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{autoRefresh ? 'Live 10d' : 'Manual'}</span>
+              <span className="hidden sm:inline">
+                {refreshMode === 'FAST' ? 'Live 4d' : refreshMode === 'NORMAL' ? 'Live 10d' : 'Manual'}
+              </span>
             </button>
             <button
               type="button"
@@ -929,8 +1125,8 @@ export const TradingScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                void refreshMarket(false);
-                if (isConnected) void refreshAccount();
+                void refreshMarket(false, true);
+                if (isConnected) void refreshAccount(false);
               }}
               className="p-2 rounded-xl bg-vault-card border border-vault-border text-nem-cyan hover:bg-vault-elevated cursor-pointer"
               aria-label="Muat ulang"
@@ -968,6 +1164,83 @@ export const TradingScreen: React.FC = () => {
             </button>
           );
         })}
+      </div>
+
+      {/* Always-Online Exchange Status Bar */}
+      <div
+        className={`px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+          connStatus === 'ONLINE'
+            ? 'bg-nem-teal-dark/35 border-nem-teal/35 text-nem-teal'
+            : connStatus === 'OFFLINE'
+              ? 'bg-vault-error-bg border-vault-error/35 text-vault-error'
+              : 'bg-nem-gold-dark/45 border-nem-gold/40 text-nem-gold'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {connStatus === 'OFFLINE' ? (
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span
+                className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                  connStatus === 'ONLINE' ? 'bg-nem-teal' : 'bg-nem-gold'
+                }`}
+              />
+              <span
+                className={`relative inline-flex rounded-full h-2 w-2 ${
+                  connStatus === 'ONLINE' ? 'bg-nem-teal' : 'bg-nem-gold'
+                }`}
+              />
+            </span>
+          )}
+          <span className="font-bold uppercase tracking-wide">
+            {connStatus === 'ONLINE'
+              ? `ONLINE · ${meta.label}`
+              : connStatus === 'CONNECTING'
+                ? `MENGHUBUNGKAN · ${meta.label}…`
+                : connStatus === 'RETRYING'
+                  ? isStaleData
+                    ? `STABIL (Data Terakhir) · ${meta.label}`
+                    : `MENYAMBUNG ULANG · ${meta.label}…`
+                  : connStatus === 'COOLDOWN'
+                    ? `COOLDOWN 429 (${cooldownRemainingSec}d)`
+                    : `OFFLINE · ${meta.label}`}
+          </span>
+          {latencyMs > 0 && connStatus === 'ONLINE' && (
+            <span className="font-mono px-1.5 py-0.5 rounded bg-vault-bg/60 border border-current/20">
+              {latencyMs}ms
+            </span>
+          )}
+          <span className="px-1.5 py-0.5 rounded bg-vault-bg/50 border border-vault-border text-vault-text-secondary font-medium">
+            {isConnected ? 'API Terhubung' : 'Pasar Publik'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 font-mono text-[10px] text-vault-text-secondary shrink-0">
+          {lastUpdatedMs > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Wifi className="w-3 h-3 text-nem-teal" />
+              {formatTradeTime(lastUpdatedMs)}
+            </span>
+          )}
+          {lastAccountUpdatedMs > 0 && isConnected && (
+            <span className="hidden sm:inline text-vault-text-tertiary">
+              · Saldo {formatTradeTime(lastAccountUpdatedMs)}
+            </span>
+          )}
+          {connStatus === 'OFFLINE' && (
+            <button
+              type="button"
+              onClick={() => {
+                void refreshMarket(false, true);
+                if (isConnected) void refreshAccount(false);
+              }}
+              className="px-2 py-0.5 rounded-md bg-vault-bg border border-vault-error/40 text-vault-text font-semibold cursor-pointer hover:bg-vault-elevated"
+            >
+              Hubungkan Ulang
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Market Pair & 24h Ticker Bar */}
@@ -1361,13 +1634,23 @@ export const TradingScreen: React.FC = () => {
               </div>
               <div className="divide-y divide-vault-border/30">
                 {trades.slice(0, 25).map((t) => (
-                  <div key={t.id} className="grid grid-cols-3 py-1 hover:bg-vault-elevated/50">
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setOrderType('LIMIT');
+                      const safeScale = tradeLimits?.priceScale ?? (Number(t.price) < 0.0001 ? 8 : 6);
+                      setPriceInput(formatMarketNumber(Number(t.price), safeScale, 0));
+                    }}
+                    className="w-full grid grid-cols-3 py-1 hover:bg-vault-elevated/60 cursor-pointer text-left"
+                    title="Klik untuk mengisi harga limit"
+                  >
                     <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
                       {formatMarketPrice(t.price, tradeLimits?.priceScale)}
                     </span>
                     <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
                     <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -1653,7 +1936,7 @@ export const TradingScreen: React.FC = () => {
                             try {
                               await ExchangeTradingClient.cancelOrder(exchange, creds, o.orderId, o.symbol);
                               v.emitToast('Order dibatalkan');
-                              await refreshAccount();
+                              await Promise.all([refreshAccount(true), refreshMarket(true, false)]);
                             } catch (err) {
                               setErrorMsg(err instanceof Error ? err.message : 'Gagal membatalkan order');
                             }
@@ -1718,13 +2001,23 @@ export const TradingScreen: React.FC = () => {
               </div>
               <div className="divide-y divide-vault-border/40 text-xs font-mono tabular-nums">
                 {trades.slice(0, 30).map((t) => (
-                  <div key={t.id} className="grid grid-cols-3 py-1 hover:bg-vault-elevated/50">
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setOrderType('LIMIT');
+                      const safeScale = tradeLimits?.priceScale ?? (Number(t.price) < 0.0001 ? 8 : 6);
+                      setPriceInput(formatMarketNumber(Number(t.price), safeScale, 0));
+                    }}
+                    className="w-full grid grid-cols-3 py-1 hover:bg-vault-elevated/60 cursor-pointer text-left"
+                    title="Klik untuk mengisi harga limit"
+                  >
                     <span className={t.side === 'BUY' ? 'text-nem-teal font-semibold' : 'text-vault-error font-semibold'}>
                       {formatMarketPrice(t.price, tradeLimits?.priceScale)}
                     </span>
                     <span className="text-right text-vault-text">{formatMarketQty(t.quantity)}</span>
                     <span className="text-right text-vault-text-tertiary">{formatTradeTime(t.timeMs)}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>

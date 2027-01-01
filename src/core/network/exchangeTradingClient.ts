@@ -671,6 +671,7 @@ function normalizePair(raw: string): string {
 const inFlightPublicGets = new Map<string, Promise<unknown>>();
 const tradeLimitsCache = new Map<string, { value: ExchangeTradeLimits | null; expiresAtMs: number }>();
 const TRADE_LIMITS_TTL_MS = 10 * 60_000;
+const exchangeLatencyByHost = new Map<string, number>();
 
 async function proxyFetch(url: string, method = 'GET', headers: Record<string, string> = {}, body?: string) {
   const upper = method.toUpperCase();
@@ -680,25 +681,40 @@ async function proxyFetch(url: string, method = 'GET', headers: Record<string, s
     if (existing) return existing;
   }
 
+  let hostKey = '';
+  try {
+    hostKey = new URL(url).hostname.toLowerCase();
+  } catch {
+    hostKey = '';
+  }
+
   const run = async () => {
     const maxAttempts = upper === 'GET' ? 3 : 1;
+    const timeoutMs = upper === 'GET' ? 11_000 : 15_000;
     let lastError: Error | null = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      const t0 = performance.now();
       try {
         const resp = await fetch('/api/exchange/proxy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url, method: upper, headers, body }),
+          signal: ctrl.signal,
         });
+        const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+        const cacheHdr = (resp.headers.get('X-XemVault-Cache') || 'LIVE').toUpperCase();
         const text = await resp.text();
         if (!resp.ok) {
-          if (attempt < maxAttempts && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
-            await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
+          if (attempt < maxAttempts && upper === 'GET' && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+            const waitMs = (attempt === 1 ? 260 : 680) + Math.floor(Math.random() * 140);
+            await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
           if (attempt === 1 && upper === 'GET' && resp.status === 429) {
             const retryAfterRaw = Number(resp.headers.get('Retry-After') || 2);
-            const waitMs = Math.max(1200, Math.min(4000, (Number.isFinite(retryAfterRaw) ? retryAfterRaw : 2) * 1000));
+            const waitMs = Math.max(900, Math.min(3000, (Number.isFinite(retryAfterRaw) ? retryAfterRaw : 2) * 1000));
             await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
@@ -719,22 +735,43 @@ async function proxyFetch(url: string, method = 'GET', headers: Record<string, s
               // keep trimmed plain-text snippet
             }
           }
-          if (/econnreset|socket hang up|epipe/i.test(detail)) {
-            detail = `${detail} — Server bursa memutus koneksi sementara. Coba muat ulang beberapa detik lagi.`;
+          if (/econnreset|socket hang up|epipe|etimedout|timeout/i.test(detail)) {
+            throw new Error(
+              'Koneksi ke server bursa sedang sibuk sementara. Dompet otomatis menyambung ulang — dana Anda tetap aman.',
+            );
           }
           throw new Error(`Exchange HTTP ${resp.status}: ${detail}`);
         }
+        if (hostKey) {
+          exchangeLatencyByHost.set(hostKey, elapsedMs);
+          if (cacheHdr === 'STALE' || cacheHdr === 'HIT' || cacheHdr === 'COALESCED' || cacheHdr === 'LIVE') {
+            exchangeCacheStateByHost.set(hostKey, cacheHdr);
+          }
+        }
         return text ? JSON.parse(text) : null;
       } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-        if (attempt < maxAttempts && /fetch failed|network|timeout|econnreset|socket hang up|epipe/i.test(lastError.message)) {
-          await new Promise((r) => setTimeout(r, attempt === 1 ? 450 : 950));
+        const rawErr =
+          err instanceof Error && err.name === 'AbortError'
+            ? new Error('Koneksi ke bursa agak lambat. Sistem sedang mencoba ulang secara otomatis.')
+            : err instanceof Error
+              ? err
+              : new Error(String(err));
+        lastError = rawErr;
+        if (
+          attempt < maxAttempts &&
+          upper === 'GET' &&
+          /fetch failed|network|timeout|lambat|sibuk|econnreset|socket hang up|epipe/i.test(lastError.message)
+        ) {
+          const waitMs = (attempt === 1 ? 260 : 680) + Math.floor(Math.random() * 140);
+          await new Promise((r) => setTimeout(r, waitMs));
           continue;
         }
         throw lastError;
+      } finally {
+        clearTimeout(timer);
       }
     }
-    throw lastError || new Error('Exchange unreachable');
+    throw lastError || new Error('Koneksi bursa sedang disambungkan ulang otomatis.');
   };
 
   if (isPublicGet) {
@@ -747,7 +784,27 @@ async function proxyFetch(url: string, method = 'GET', headers: Record<string, s
   return run();
 }
 
+const exchangeCacheStateByHost = new Map<string, 'LIVE' | 'HIT' | 'COALESCED' | 'STALE'>();
+
 export const ExchangeTradingClient = {
+  getLastLatencyMs(exchange: ExchangeId): number {
+    try {
+      const host = new URL(BASE_URLS[exchange]).hostname.toLowerCase();
+      return exchangeLatencyByHost.get(host) || 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  getLastCacheState(exchange: ExchangeId): 'LIVE' | 'HIT' | 'COALESCED' | 'STALE' {
+    try {
+      const host = new URL(BASE_URLS[exchange]).hostname.toLowerCase();
+      return exchangeCacheStateByHost.get(host) || 'LIVE';
+    } catch {
+      return 'LIVE';
+    }
+  },
+
   isIpWhitelistError(raw?: string | null): boolean {
     if (!raw) return false;
     const lower = raw.toLowerCase();

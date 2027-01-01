@@ -41,6 +41,8 @@ export interface WalletAccountEntity {
   derivationIndex: number;
 }
 
+export type TransactionStatus = 'CONFIRMED' | 'PENDING' | 'SENDING' | 'FAILED';
+
 export interface TransactionEntity {
   txHash: string;
   walletAddress: string;
@@ -56,6 +58,9 @@ export interface TransactionEntity {
   signerPublicKey: string;
   txType: number;
   deadline: number;
+  status?: TransactionStatus;
+  statusNote?: string;
+  createdAtMs?: number;
 }
 
 export interface HarvestRecordEntity {
@@ -143,6 +148,7 @@ export interface VaultPreferences {
   lockPatternHash: string;
   lockPatternSalt: string;
   lockBiometricEnabled: boolean;
+  lockBiometricCredId: string;
   autoLockOnBackground: boolean;
   cachedXemUsdPrice: number;
   cachedXemChange24h: number;
@@ -349,7 +355,7 @@ export const NEM_DEFAULT_TESTNET_URL = 'https://ntn1.dusanjp.com:7891';
 export const DEFAULT_SERVICE_FEE_ADDRESS = 'NB3HYYXEBPMK3UI76BKQ7MCXK7B6YPGC3OZ3LZMD';
 export const DEFAULT_CONTACT_SHEET_URL =
   'https://script.google.com/macros/s/AKfycbx8utZHcrumpcbcWhCGluszqYVmyXkENH5dqcggQSuskunt119GmAWRHldKMiu3r8T4/exec';
-export const APP_VERSION = '2.2.0';
+export const APP_VERSION = '2.3.0';
 
 export const NEM_SEED_NODES: SeedNode[] = [
   { name: 'nem09.symbol-node.com (SSL)', url: NEM_DEFAULT_MAINNET_URL, region: 'nemscan.io • TLS', network: 'MAINNET', isDefaultSeed: true },
