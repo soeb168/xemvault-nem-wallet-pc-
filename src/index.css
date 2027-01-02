@@ -136,6 +136,88 @@ html.layout-compact {
   background: var(--vault-muted);
 }
 
+@keyframes xv-pop-in {
+  0% { opacity: 0; transform: scale(0.92) translateY(8px); }
+  70% { opacity: 1; transform: scale(1.02) translateY(-1px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes xv-ripple {
+  0% { transform: scale(0.82); opacity: 0.7; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes xv-check-stroke {
+  0% { stroke-dashoffset: 32; }
+  100% { stroke-dashoffset: 0; }
+}
+
+@keyframes xv-spark-rise {
+  0% { opacity: 0; transform: translateY(6px) scale(0.6); }
+  35% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-20px) scale(1.1); }
+}
+
+@keyframes xv-calm-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.09); opacity: 0.45; }
+}
+
+@keyframes xv-calm-fade {
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes xv-supernode-shimmer {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+@keyframes xv-supernode-glow {
+  0%, 100% { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--nem-teal) 45%, transparent)); }
+  50% { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--nem-cyan) 70%, transparent)); }
+}
+
+.xv-success-card {
+  animation: xv-pop-in 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.xv-success-ring {
+  animation: xv-ripple 1.8s ease-out infinite;
+}
+
+.xv-check-path {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 32;
+  animation: xv-check-stroke 0.55s ease-out 0.16s forwards;
+}
+
+.xv-spark {
+  animation: xv-spark-rise 1.6s ease-out infinite;
+}
+
+.xv-spark-delay-1 { animation-delay: 0.2s; }
+.xv-spark-delay-2 { animation-delay: 0.55s; }
+.xv-spark-delay-3 { animation-delay: 0.9s; }
+
+.xv-calm-card {
+  animation: xv-calm-fade 0.45s ease-out both;
+}
+
+.xv-calm-orb {
+  animation: xv-calm-breathe 3.6s ease-in-out infinite;
+}
+
+.supernode-text-animated {
+  background: linear-gradient(90deg, var(--nem-teal), var(--nem-cyan), var(--nem-gold), var(--nem-teal));
+  background-size: 260% 260%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: xv-supernode-shimmer 3.2s ease-in-out infinite, xv-supernode-glow 2.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

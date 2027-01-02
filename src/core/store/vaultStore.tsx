@@ -29,7 +29,7 @@ import { KeystoreVault } from '../security/keystoreVault.ts';
 import { QuantumVaultEngine, PQ_ALGO_TAG, PQ_PORTABLE_BACKUP_TAG } from '../security/quantumVaultEngine.ts';
 import { WalletSecurityAuditor } from '../security/walletSecurityAuditor.ts';
 import { WalletLockManager } from '../security/walletLockManager.ts';
-import { NemNisClient } from '../network/nemNisClient.ts';
+import { NemNisClient, formatCalmSendError, isTimestampRejection } from '../network/nemNisClient.ts';
 import { checkLatestGithubRelease, fetchLiveMarketPrices } from '../network/marketAndUtils.ts';
 import { TxSoundNotifier, bindAudioAutoUnlock } from '../audio/txSoundNotifier.ts';
 
@@ -157,7 +157,10 @@ function parsePersistedJson(rawJson: string): PersistedState {
     transactions: parsed.transactions || [],
     harvests: parsed.harvests || [],
     payoutRules: parsed.payoutRules || [],
-    contacts: parsed.contacts || [],
+    contacts: (parsed.contacts || []).map((c) => ({
+      ...c,
+      memo: NemAddressValidator.sanitizeContactMemo(c.memo),
+    })),
   };
 }
 
@@ -270,9 +273,9 @@ interface VaultContextValue {
     nemTimestamp?: number;
   }) => Promise<{ ok: boolean; message: string; signed?: SignedNemTransaction }>;
   broadcastSignedTransaction: (dataHex: string, signatureHex: string) => Promise<{ ok: boolean; message: string; txHash?: string }>;
-  fetchNetworkTimeSeconds: () => Promise<number>;
+  fetchNetworkTimeSeconds: (preferredNodeUrl?: string) => Promise<number>;
 
-  saveContact: (id: number, name: string, address: string, note: string) => { ok: boolean; message: string };
+  saveContact: (id: number, name: string, address: string, note: string, memo?: string) => { ok: boolean; message: string };
   deleteContact: (id: number) => void;
 
   addPayoutRule: (
@@ -1330,16 +1333,40 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     emitToast('Wallet diubah menjadi Watch-Only (kunci privat dihapus)');
   }, [emitToast]);
 
-  const fetchNetworkTimeSeconds = useCallback(async (): Promise<number> => {
-    const node = activeNode;
-    if (node) {
+  const fetchNetworkTimeSeconds = useCallback(async (preferredNodeUrl?: string): Promise<number> => {
+    const current = stateRef.current;
+    const targetNet = current.preferences.selectedNetwork;
+    const candidateUrls: string[] = [];
+    const pushUnique = (u?: string) => {
+      if (u && !candidateUrls.includes(u)) candidateUrls.push(u);
+    };
+    pushUnique(preferredNodeUrl);
+    pushUnique(activeNode?.url);
+    for (const n of current.nodes
+      .filter((x) => x.network === targetNet && x.online)
+      .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999))) {
+      pushUnique(n.url);
+      if (candidateUrls.length >= 4) break;
+    }
+
+    const samples: number[] = [];
+    for (const url of candidateUrls) {
       try {
-        return await NemNisClient.getNetworkTimeSeconds(node.url);
+        const ts = await NemNisClient.getNetworkTimeSeconds(url, 4);
+        if (Number.isFinite(ts) && ts > 0) {
+          samples.push(ts);
+          // Prefer exact target node timestamp when available; otherwise gather up to 2 nodes
+          if (preferredNodeUrl && url === preferredNodeUrl) return ts;
+          if (samples.length >= 2) break;
+        }
       } catch {
-        // fallback below
+        // try next online node
       }
     }
-    return Math.floor(Date.now() / 1000) - 1427587585;
+    if (samples.length > 0) {
+      return Math.min(...samples);
+    }
+    return Math.max(1, Math.floor(Date.now() / 1000) - 1427587585 - 5);
   }, [activeNode]);
 
   const sendXemTransfer = useCallback(
@@ -1354,22 +1381,26 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           : stateRef.current.nodes
               .filter((n) => n.network === targetNet && n.online)
               .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999))[0] || activeNode;
-      if (!node) return { ok: false, message: 'Tidak ada node NIS1 aktif.' };
+      if (!node) {
+        return { ok: false, message: formatCalmSendError('Tidak ada node NIS1 aktif.') };
+      }
 
       const recipientNorm = NemAddressValidator.normalizeAddress(params.recipient);
       const recipientNet = NemAddressValidator.detectNetwork(recipientNorm);
       if (!recipientNet || recipientNet !== activeWallet.network) {
         return {
           ok: false,
-          message: `Alamat penerima tidak valid untuk jaringan ${activeWallet.network}.`,
+          message: `Tenang, saldo XEM Anda aman. Alamat penerima tidak valid untuk jaringan ${activeWallet.network}.`,
         };
       }
 
       const micro = NemAddressValidator.parseXemToMicro(params.amountXemStr);
-      if (!micro) return { ok: false, message: 'Jumlah XEM tidak valid.' };
+      if (!micro) {
+        return { ok: false, message: 'Tenang, saldo XEM Anda aman. Jumlah XEM belum valid.' };
+      }
 
       const tempHash = `sending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const fallbackNemTs = Math.floor(Date.now() / 1000) - 1427587585;
+      const fallbackNemTs = Math.floor(Date.now() / 1000) - 1427587585 - 5;
       const feeEstMicro = NemAddressValidator.calculateNis1FeeMicro(micro, params.message);
       const direction: 'OUT' | 'SELF' = recipientNorm === activeWallet.address ? 'SELF' : 'OUT';
       const nowMs = Date.now();
@@ -1390,7 +1421,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         txType: 257,
         deadline: fallbackNemTs + 3600,
         status: 'SENDING',
-        statusNote: 'Menyiarkan ke node NIS1…',
+        statusNote: 'Menyinkronkan waktu node & menyiapkan transaksi…',
         createdAtMs: nowMs,
       };
 
@@ -1403,20 +1434,50 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setIsBroadcasting(true);
       try {
         const privHex = await KeystoreVault.decrypt(activeWallet.encryptedPrivateKey);
-        const nemTs = await fetchNetworkTimeSeconds();
         const feeMicro = NemAddressValidator.calculateNis1FeeMicro(micro, params.message);
-        const signed = NemCryptoEngine.buildAndSignTransfer({
-          privateKeyHex: privHex,
-          network: activeWallet.network,
-          recipientAddress: recipientNorm,
-          amountMicro: micro,
-          plainMessage: params.message,
-          feeMicro,
-          nemTimestamp: nemTs,
-        });
-        const res = await NemNisClient.announceTransaction(node.url, signed.dataHex, signed.signatureHex);
+
+        const alternateOnlineNodes = stateRef.current.nodes
+          .filter((n) => n.network === targetNet && n.online && n.url !== node.url)
+          .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999));
+
+        const attemptBroadcast = async (targetNodeUrl: string, extraOffsetSec: number) => {
+          let nemTs: number;
+          try {
+            nemTs = await NemNisClient.getNetworkTimeSeconds(targetNodeUrl, 4 + extraOffsetSec);
+          } catch {
+            nemTs = await fetchNetworkTimeSeconds(targetNodeUrl);
+          }
+          const signed = NemCryptoEngine.buildAndSignTransfer({
+            privateKeyHex: privHex,
+            network: activeWallet.network,
+            recipientAddress: recipientNorm,
+            amountMicro: micro,
+            plainMessage: params.message,
+            feeMicro,
+            nemTimestamp: nemTs,
+          });
+          const res = await NemNisClient.announceTransaction(targetNodeUrl, signed.dataHex, signed.signatureHex);
+          return { nemTs, signed, res, usedNodeUrl: targetNodeUrl };
+        };
+
+        let attempt = await attemptBroadcast(node.url, 0);
+
+        // Auto-recover silently once if the node clock drifted (timestamp future/past/deadline error)
+        if (attempt.res.code !== 1 && isTimestampRejection(attempt.res.message)) {
+          setState((prev) => ({
+            ...prev,
+            transactions: prev.transactions.map((t) =>
+              t.txHash === tempHash ? { ...t, statusNote: 'Menyesuaikan ulang waktu node & mencoba kembali…' } : t,
+            ),
+          }));
+          const retryNodeUrl = alternateOnlineNodes[0]?.url || node.url;
+          const retryOffset = attempt.res.message?.toUpperCase().includes('TOO_FAR_IN_PAST') ? 0 : 12;
+          attempt = await attemptBroadcast(retryNodeUrl, retryOffset);
+        }
+
+        const { nemTs, signed, res, usedNodeUrl } = attempt;
         if (res.code !== 1) {
-          const errMsg = res.message || 'Transaksi ditolak node.';
+          const errMsg = formatCalmSendError(res.message, res.code ?? 0);
           setState((prev) => ({
             ...prev,
             transactions: prev.transactions.map((t) =>
@@ -1468,10 +1529,11 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           TxSoundNotifier.playCoinOut();
         }
         emitToast(`Terkirim: -${params.amountXemStr} XEM tercatat di Aktivitas On-Chain`);
-        void syncWalletFromNode(node.url, activeWallet);
+        void syncWalletFromNode(usedNodeUrl, activeWallet);
         return { ok: true, message: 'Transaksi berhasil disiarkan & tercatat di Aktivitas On-Chain!', txHash };
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal mengirim transaksi.';
+        const rawErr = err instanceof Error ? err.message : 'Gagal mengirim transaksi.';
+        const errMsg = formatCalmSendError(rawErr);
         setState((prev) => ({
           ...prev,
           transactions: prev.transactions.map((t) =>
@@ -1570,7 +1632,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         const res = await NemNisClient.announceTransaction(node.url, dataHex, signatureHex);
         if (res.code !== 1) {
-          const errMsg = res.message || 'Broadcast ditolak node.';
+          const errMsg = formatCalmSendError(res.message, res.code ?? 0);
           if (tempHash) {
             const targetHash = tempHash;
             setState((prev) => ({
@@ -1616,7 +1678,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (activeWallet) void syncWalletFromNode(node.url, activeWallet);
         return { ok: true, message: 'Berhasil disiarkan & tercatat di Aktivitas On-Chain!', txHash };
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal broadcast.';
+        const errMsg = formatCalmSendError(err instanceof Error ? err.message : 'Gagal broadcast.');
         if (tempHash) {
           const targetHash = tempHash;
           setState((prev) => ({
@@ -1634,9 +1696,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [activeNode, activeWallet, emitToast, syncWalletFromNode],
   );
 
-  const saveContact = useCallback((id: number, name: string, rawAddr: string, note: string) => {
+  const saveContact = useCallback((id: number, name: string, rawAddr: string, note: string, memo?: string) => {
     const cleanName = name.trim().slice(0, 60);
     const cleanNote = note.trim().slice(0, 160);
+    const cleanMemo = memo !== undefined ? NemAddressValidator.sanitizeContactMemo(memo) : undefined;
     const cleanAddr = NemAddressValidator.normalizeAddress(rawAddr);
     const net = NemAddressValidator.detectNetwork(cleanAddr);
     if (!cleanName) return { ok: false, message: 'Nama kontak wajib diisi.' };
@@ -1647,7 +1710,16 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return {
           ...prev,
           contacts: prev.contacts.map((c) =>
-            c.id === id ? { ...c, name: cleanName, address: cleanAddr, network: net, note: cleanNote } : c,
+            c.id === id
+              ? {
+                  ...c,
+                  name: cleanName,
+                  address: cleanAddr,
+                  network: net,
+                  note: cleanNote,
+                  memo: cleanMemo !== undefined ? cleanMemo : (c.memo || ''),
+                }
+              : c,
           ),
         };
       }
@@ -1657,17 +1729,36 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return {
           ...prev,
           contacts: prev.contacts.map((c) =>
-            c.id === existing.id ? { ...c, name: cleanName, network: net, note: cleanNote || c.note } : c,
+            c.id === existing.id
+              ? {
+                  ...c,
+                  name: cleanName,
+                  network: net,
+                  note: cleanNote || c.note,
+                  memo: cleanMemo !== undefined && cleanMemo !== '' ? cleanMemo : (c.memo || ''),
+                }
+              : c,
           ),
         };
       }
       const nextId = (prev.contacts.reduce((m, c) => Math.max(m, c.id), 0) || 0) + 1;
       return {
         ...prev,
-        contacts: [...prev.contacts, { id: nextId, name: cleanName, address: cleanAddr, network: net, note: cleanNote, createdAtMs: Date.now() }],
+        contacts: [
+          ...prev.contacts,
+          {
+            id: nextId,
+            name: cleanName,
+            address: cleanAddr,
+            network: net,
+            note: cleanNote,
+            memo: cleanMemo || '',
+            createdAtMs: Date.now(),
+          },
+        ],
       };
     });
-    emitToast(updatedExisting ? `Kontak "${cleanName}" diperbarui` : `Kontak "${cleanName}" disimpan`);
+    emitToast(updatedExisting ? `Kontak "${cleanName}" diperbarui` : `Kontak "${cleanName}"${cleanMemo ? ' + memo' : ''} disimpan`);
     return { ok: true, message: updatedExisting ? 'Kontak diperbarui' : 'Kontak tersimpan' };
   }, [emitToast]);
 

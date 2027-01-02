@@ -201,4 +201,22 @@ export const NemAddressValidator = {
       return '';
     }
   },
+
+  sanitizeContactMemo(raw?: string | null): string {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+    if (!cleaned) return '';
+    const encoder = new TextEncoder();
+    if (encoder.encode(cleaned).length <= 1024) return cleaned;
+    // Truncate safely on Unicode character boundaries to <= 1024 UTF-8 bytes
+    let out = '';
+    let byteCount = 0;
+    for (const ch of cleaned) {
+      const chBytes = encoder.encode(ch).length;
+      if (byteCount + chBytes > 1024) break;
+      out += ch;
+      byteCount += chBytes;
+    }
+    return out.trim();
+  },
 };

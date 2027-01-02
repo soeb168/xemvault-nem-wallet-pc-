@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, HeartHandshake } from 'lucide-react';
 
 const NEM_OFFICIAL_LINKS = [
   { label: 'GitHub NemProject', href: 'https://github.com/NemProject' },
@@ -32,12 +32,12 @@ export const NemOfficialAttribution: React.FC<{
             </div>
           </div>
           <p className="text-[10px] font-bold text-vault-text leading-tight min-w-0">
-            Dikembangkan dari Sumber Pengembang Resmi NEM (XEM)
+            Terima Kasih &amp; Dukung Pengembang Inti NEM
           </p>
         </div>
 
         <p className="text-[10px] text-vault-text-secondary leading-snug">
-          Mengikuti protokol & dokumentasi pengembang resmi NEM (XEM) NIS1 dari GitHub NemProject serta situs resmi NEM.
+          Terima kasih tulus kepada pengembang XemVault serta seluruh pengembang inti NEM (XEM) NIS1. Kami selalu mendukung dedikasi pengembang inti melalui protokol resmi NemProject.
         </p>
 
         <div className="flex flex-col gap-1 pt-1.5 border-t border-vault-border/70">
@@ -60,11 +60,11 @@ export const NemOfficialAttribution: React.FC<{
 
   return (
     <div
-      className={`rounded-2xl bg-vault-card border border-vault-border ${
-        compact ? 'p-3' : 'p-3.5'
+      className={`rounded-2xl bg-vault-card border border-nem-teal/25 ${
+        compact ? 'p-3' : 'p-4'
       } space-y-2.5`}
     >
-      <div className="flex items-center gap-3">
+      <div className="flex items-start gap-3">
         <div className="flex items-center shrink-0">
           <div className="w-10 h-10 rounded-xl bg-nem-teal-dark/60 border border-nem-teal/30 flex items-center justify-center overflow-hidden">
             <img
@@ -82,12 +82,13 @@ export const NemOfficialAttribution: React.FC<{
           </div>
         </div>
 
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-bold text-vault-text leading-snug">
-            Dikembangkan dari Sumber Pengembang Resmi NEM (XEM)
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-xs font-bold text-vault-text leading-snug flex items-center gap-1.5 flex-wrap">
+            <HeartHandshake className="w-3.5 h-3.5 text-nem-teal shrink-0" />
+            <span>Terima Kasih kepada Pengembang &amp; Dukungan Pengembang Inti NEM</span>
           </p>
-          <p className="text-[11px] text-vault-text-secondary leading-relaxed mt-0.5">
-            Mengikuti protokol & dokumentasi pengembang resmi NEM (XEM) NIS1 dari GitHub NemProject serta situs resmi NEM.
+          <p className="text-[11px] text-vault-text-secondary leading-relaxed">
+            Terima kasih sebesar-besarnya kepada pengembang XemVault serta seluruh pengembang inti NEM (XEM) NIS1 atas karya open-source, keamanan, dan keandalan jaringan. Kami selalu mendukung pengembang inti NEM dan mengikuti dokumentasi resmi GitHub NemProject serta situs resmi NEM.
           </p>
         </div>
       </div>

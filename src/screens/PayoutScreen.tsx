@@ -192,6 +192,34 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         </div>
       </div>
 
+      {/* Animated SUPERNODE Joined Status Banner */}
+      {(onlineRuleCount > 0 || (activeNode?.online && preferences.autoFollowSupernode)) && (
+        <div className="p-4 rounded-2xl bg-nem-teal-dark/35 border border-nem-teal/45 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="relative w-10 h-10 rounded-xl bg-nem-teal-dark border border-nem-teal/40 flex items-center justify-center shrink-0">
+              <span className="animate-ping absolute inline-flex h-7 w-7 rounded-full bg-nem-teal/25" />
+              <Zap className="relative w-5 h-5 text-nem-teal" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-nem-teal">Berhasil Terhubung &amp; Mengikuti</span>
+                <span className="supernode-text-animated text-sm sm:text-base font-extrabold tracking-widest">
+                  SUPERNODE
+                </span>
+              </div>
+              <div className="text-[11px] text-vault-text-secondary truncate mt-0.5">
+                {activeNode?.name || payoutRules.find((r) => r.lastPingCode >= 200 && r.lastPingCode < 400)?.nodeName || 'Node NIS1 Aktif'}
+                {activeNode?.online ? ` · ${activeNode.latencyMs}ms · Blok #${activeNode.blockHeight.toLocaleString()}` : ''}
+              </div>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-nem-teal-dark border border-nem-teal/40 text-[11px] font-bold text-nem-teal shrink-0">
+            <span className="w-2 h-2 rounded-full bg-nem-teal animate-pulse" />
+            AKTIF
+          </span>
+        </div>
+      )}
+
       {/* Supernode Overview Stats */}
       <div className="grid grid-cols-3 gap-2.5">
         <VaultCard className="space-y-1">
@@ -216,9 +244,16 @@ export const PayoutScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
       <VaultCard className={`space-y-3 ${preferences.autoFollowSupernode ? 'border-nem-teal/40' : ''}`}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Zap className="w-4 h-4 text-nem-teal shrink-0" />
-              <p className="text-sm font-bold text-vault-text">Auto Ikut Supernode</p>
+              <p className="text-sm font-bold text-vault-text">
+                Auto Ikut{' '}
+                {preferences.autoFollowSupernode && activeNode?.online ? (
+                  <span className="supernode-text-animated font-extrabold tracking-wide">SUPERNODE</span>
+                ) : (
+                  'Supernode'
+                )}
+              </p>
               <span
                 className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md border ${
                   preferences.autoFollowSupernode

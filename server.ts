@@ -19,7 +19,7 @@ const PORT = Number.isInteger(RAW_PORT) && RAW_PORT >= 1 && RAW_PORT <= 65535 ? 
 const DESKTOP_MODE = process.env.XEMVAULT_DESKTOP === '1';
 const HOST = DESKTOP_MODE ? '127.0.0.1' : '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
-const SERVER_VERSION = '2.6.0';
+const SERVER_VERSION = '2.7.0';
 
 const ALLOWED_EXCHANGE_HOSTS = new Set([
   'api.poloniex.com',
@@ -1257,11 +1257,11 @@ async function startServer() {
         if (!resp.ok) continue;
         const txt = (await readTextLimited(resp, 4096)).trim();
         const ip = txt.startsWith('{') ? ((JSON.parse(txt) as { ip?: string }).ip || '').trim() : txt.split(/\r?\n/)[0].trim();
-        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
+        if (net.isIPv4(ip)) {
           ipv4 = ip;
           break;
         }
-        if (ip.includes(':') && !ipv6) {
+        if (net.isIPv6(ip) && !ipv6) {
           ipv6 = ip;
         }
       } catch {
@@ -1273,7 +1273,7 @@ async function startServer() {
         const r6 = await fetchWithTimeout('https://api6.ipify.org?format=json', {}, 3000);
         if (r6.ok) {
           const j = (await r6.json()) as { ip?: string };
-          if (j.ip && j.ip.includes(':')) ipv6 = j.ip;
+          if (typeof j.ip === 'string' && net.isIPv6(j.ip.trim())) ipv6 = j.ip.trim();
         }
       } catch {
         // ignore

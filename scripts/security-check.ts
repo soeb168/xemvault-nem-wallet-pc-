@@ -19,6 +19,8 @@ import {
   normalizeOrderDecimal,
 } from '../src/core/network/exchangeTradingClient.ts';
 import { APP_VERSION } from '../src/core/types.ts';
+import { formatCalmSendError, isTimestampRejection } from '../src/core/network/nemNisClient.ts';
+import { isValidPublicIpString } from '../src/core/network/marketAndUtils.ts';
 
 interface TestResult {
   id: string;
@@ -908,6 +910,86 @@ async function runAll() {
     );
   } catch (err) {
     record('DNS-02', 'Penguatan Mendalam', 'Deep hardening check', false, String(err));
+  }
+
+  // 27. Node Timestamp Rejection Detection & Calm Failure Messaging
+  try {
+    const detectsFuture = isTimestampRejection('FAILURE_TIMESTAMP_TOO_FAR_IN_FUTURE');
+    const detectsPast = isTimestampRejection('FAILURE_TIMESTAMP_TOO_FAR_IN_PAST');
+    const detectsDeadline = isTimestampRejection('FAILURE_PAST_DEADLINE');
+    const ignoresUnrelated = !isTimestampRejection('FAILURE_INSUFFICIENT_BALANCE');
+    const calmFuture = formatCalmSendError('FAILURE_TIMESTAMP_TOO_FAR_IN_FUTURE').startsWith('Tenang,');
+    const calmTimeout = formatCalmSendError('Timeout koneksi node').startsWith('Tenang,');
+    const calmUnknown = formatCalmSendError('RANDOM_NODE_ERROR', 2).startsWith('Tenang,');
+    const ok =
+      detectsFuture &&
+      detectsPast &&
+      detectsDeadline &&
+      ignoresUnrelated &&
+      calmFuture &&
+      calmTimeout &&
+      calmUnknown;
+    record(
+      'TIME-01',
+      'Sinkronisasi Waktu Node',
+      'Deteksi error timestamp node & pesan gagal yang menenangkan pengguna',
+      ok,
+      `future=${detectsFuture}, past=${detectsPast}, deadline=${detectsDeadline}, calmMessages=${calmFuture && calmTimeout && calmUnknown}`,
+    );
+  } catch (err) {
+    record('TIME-01', 'Sinkronisasi Waktu Node', 'Timestamp error check', false, String(err));
+  }
+
+  // 28. Contact Memo Sanitization & 1024-Byte UTF-8 Boundary Enforcement
+  try {
+    const encoder = new TextEncoder();
+    const cleaned = NemAddressValidator.sanitizeContactMemo('  Order\x00\x07\x1b#123\nOK  ');
+    const noControlChars = !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(cleaned) && cleaned.includes('Order#123');
+    const hugeAscii = NemAddressValidator.sanitizeContactMemo('A'.repeat(2500));
+    const hugeEmoji = NemAddressValidator.sanitizeContactMemo('🚀'.repeat(400));
+    const asciiBounded = encoder.encode(hugeAscii).length <= 1024;
+    const emojiBytes = encoder.encode(hugeEmoji).length;
+    const emojiBounded = emojiBytes <= 1024 && emojiBytes > 0 && !hugeEmoji.includes('\uFFFD');
+    const nonStringSafe = NemAddressValidator.sanitizeContactMemo(null) === '';
+    const ok = noControlChars && asciiBounded && emojiBounded && nonStringSafe;
+    record(
+      'MEMO-01',
+      'Sanitasi Memo Kontak',
+      'Pembersihan karakter kontrol & batas 1024 byte UTF-8 aman untuk Unicode',
+      ok,
+      `noCtrl=${noControlChars}, asciiBytes=${encoder.encode(hugeAscii).length}, emojiBytes=${emojiBytes}, nullSafe=${nonStringSafe}`,
+    );
+  } catch (err) {
+    record('MEMO-01', 'Sanitasi Memo Kontak', 'Contact memo sanitization check', false, String(err));
+  }
+
+  // 29. Public IP Strict Validation (Rejects XSS, Malformed IPv4/IPv6 & Oversized Strings)
+  try {
+    const validSamples = ['203.0.113.45', '8.8.8.8', '2001:db8::1', '::1', '2001:0db8:85a3:0000:0000:8a2e:0370:7334'];
+    const invalidSamples = [
+      '',
+      '999.999.999.999',
+      '1.2.3',
+      '<script>alert(1)</script>',
+      'javascript:alert(1)',
+      '1::2::3',
+      '2001:db8:::1',
+      ':2001:db8:1',
+      '2001:db8:12345::1',
+      'a'.repeat(60),
+    ];
+    const allValidOk = validSamples.every((ip) => isValidPublicIpString(ip));
+    const allInvalidRejected = invalidSamples.every((ip) => !isValidPublicIpString(ip));
+    const ok = allValidOk && allInvalidRejected;
+    record(
+      'IP-01',
+      'Validasi IP Publik',
+      'Penerimaan IPv4/IPv6 valid & penolakan string XSS atau format IP rusak',
+      ok,
+      `validAccepted=${allValidOk}, invalidRejected=${allInvalidRejected}`,
+    );
+  } catch (err) {
+    record('IP-01', 'Validasi IP Publik', 'Public IP validation check', false, String(err));
   }
 
   const passedCount = results.filter((r) => r.passed).length;

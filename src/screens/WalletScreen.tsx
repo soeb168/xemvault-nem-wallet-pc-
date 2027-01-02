@@ -23,16 +23,22 @@ import {
   Loader2,
   XCircle,
   Trash2,
+  Eye,
+  EyeOff,
+  Wifi,
+  Zap,
+  MessageSquareText,
 } from 'lucide-react';
 import type { TransactionEntity } from '../core/types.ts';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
 import { WorldCatalog } from '../core/i18n/worldCatalog.ts';
 import { getLocalizedStrings } from '../core/i18n/localizedStrings.ts';
-import { priceInCurrency } from '../core/network/marketAndUtils.ts';
+import { fetchPublicIp, priceInCurrency } from '../core/network/marketAndUtils.ts';
 import { CopyInlineButton, ModalSheet, VaultCard } from '../components/Common.tsx';
 import { AddWalletModal } from '../components/AddWalletModal.tsx';
 import { OfflineBackupBanner } from '../components/OfflineBackupBanner.tsx';
+import { NemOfficialAttribution } from '../components/NemOfficialAttribution.tsx';
 
 export const WalletScreen: React.FC<{
   onNavigateTab: (tab: 'wallet' | 'nodes' | 'trading' | 'transfer' | 'ecosystem', transferSub?: number) => void;
@@ -55,10 +61,34 @@ export const WalletScreen: React.FC<{
   const [contactName, setContactName] = useState('');
   const [contactAddr, setContactAddr] = useState('');
   const [contactNote, setContactNote] = useState('');
+  const [contactMemo, setContactMemo] = useState('');
   const [txFilter, setTxFilter] = useState<'ALL' | 'IN' | 'OUT' | 'PENDING' | 'FAILED'>('ALL');
   const [txQuery, setTxQuery] = useState('');
   const [txLimit, setTxLimit] = useState(15);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [publicIpv4, setPublicIpv4] = useState<string | null>(null);
+  const [publicIpv6, setPublicIpv6] = useState<string | null>(null);
+  const [ipLoading, setIpLoading] = useState(false);
+  const [ipError, setIpError] = useState('');
+  const [ipHidden, setIpHidden] = useState(false);
+
+  const loadPublicIp = React.useCallback(async () => {
+    setIpLoading(true);
+    setIpError('');
+    try {
+      const ip = await fetchPublicIp();
+      setPublicIpv4(ip.ipv4);
+      setPublicIpv6(ip.ipv6);
+    } catch (err) {
+      setIpError(err instanceof Error ? err.message : 'IP tidak tersedia');
+    } finally {
+      setIpLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadPublicIp();
+  }, [loadPublicIp]);
 
   React.useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 1000);
@@ -92,7 +122,7 @@ export const WalletScreen: React.FC<{
       c.name.toLowerCase().includes(currencyQuery.toLowerCase()),
   );
 
-  const openSaveContact = (prefillAddr = '', suggestedLabel = '', suggestedNote = '') => {
+  const openSaveContact = (prefillAddr = '', suggestedLabel = '', suggestedNote = '', suggestedMemo = '') => {
     const clean = NemAddressValidator.normalizeAddress(prefillAddr);
     const existing = clean ? findContactByAddress(clean) : null;
     if (existing) {
@@ -100,11 +130,13 @@ export const WalletScreen: React.FC<{
       setContactName(existing.name);
       setContactAddr(existing.address);
       setContactNote(existing.note);
+      setContactMemo(suggestedMemo || existing.memo || '');
     } else {
       setEditingContactId(0);
       setContactName(suggestedLabel);
       setContactAddr(clean || prefillAddr);
       setContactNote(suggestedNote);
+      setContactMemo(suggestedMemo);
     }
     setShowContacts(true);
   };
@@ -227,6 +259,103 @@ export const WalletScreen: React.FC<{
           <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
         </div>
       </button>
+
+      {/* Public IP & Active Supernode Status Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-vault-card border border-vault-border">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="p-1.5 rounded-xl bg-nem-cyan-dark text-nem-cyan shrink-0">
+              <Wifi className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-vault-text-tertiary">
+                Alamat IP Publik Anda
+              </div>
+              <div className="text-xs font-mono font-bold text-vault-text truncate tabular-nums">
+                {ipLoading
+                  ? 'Memuat IP…'
+                  : ipError
+                    ? 'IP belum tersedia'
+                    : ipHidden
+                      ? '•••.•••.•••.•••'
+                      : publicIpv4 || publicIpv6 || '—'}
+              </div>
+              {!ipLoading && !ipError && !ipHidden && publicIpv4 && publicIpv6 && (
+                <div className="text-[10px] font-mono text-vault-text-tertiary truncate">{publicIpv6}</div>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {(publicIpv4 || publicIpv6) && !ipError && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIpHidden((p) => !p)}
+                  aria-label={ipHidden ? 'Tampilkan IP' : 'Sembunyikan IP'}
+                  className="p-1.5 rounded-lg bg-vault-surface border border-vault-border text-vault-text-secondary hover:text-vault-text cursor-pointer"
+                >
+                  {ipHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                </button>
+                <CopyInlineButton
+                  value={publicIpv4 || publicIpv6 || ''}
+                  label="Salin"
+                  onCopied={v.emitToast}
+                  className="!px-2 !py-1 !text-[11px]"
+                />
+              </>
+            )}
+            <button
+              type="button"
+              disabled={ipLoading}
+              onClick={() => void loadPublicIp()}
+              aria-label="Muat ulang IP publik"
+              className="p-1.5 rounded-lg bg-vault-surface border border-vault-border text-nem-cyan hover:bg-vault-elevated disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${ipLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenSubScreen('payout')}
+          className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl border text-left transition-colors cursor-pointer ${
+            isOnline && (v.preferences.autoFollowSupernode || v.payoutRules.some((r) => r.lastPingCode >= 200 && r.lastPingCode < 400))
+              ? 'bg-nem-teal-dark/30 border-nem-teal/40 hover:bg-nem-teal-dark/45'
+              : 'bg-vault-card border-vault-border hover:bg-vault-elevated'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`p-1.5 rounded-xl shrink-0 ${
+                isOnline && (v.preferences.autoFollowSupernode || v.payoutRules.some((r) => r.lastPingCode >= 200 && r.lastPingCode < 400))
+                  ? 'bg-nem-teal-dark text-nem-teal'
+                  : 'bg-vault-elevated text-vault-text-tertiary'
+              }`}
+            >
+              <Zap className={`w-4 h-4 ${isOnline && v.preferences.autoFollowSupernode ? 'animate-pulse' : ''}`} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold flex items-center gap-1.5 flex-wrap">
+                {isOnline && (v.preferences.autoFollowSupernode || v.payoutRules.some((r) => r.lastPingCode >= 200 && r.lastPingCode < 400)) ? (
+                  <>
+                    <span className="text-nem-teal">Terhubung</span>
+                    <span className="supernode-text-animated font-extrabold tracking-wider">SUPERNODE</span>
+                  </>
+                ) : (
+                  <span className="text-vault-text-secondary">Status Supernode</span>
+                )}
+              </div>
+              <div className="text-[11px] text-vault-text-secondary truncate">
+                {isOnline && v.activeNode
+                  ? `${v.activeNode.name} · ${v.activeNode.latencyMs}ms`
+                  : 'Ketuk untuk ikut Supernode terbaik'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-vault-text-tertiary shrink-0" />
+        </button>
+      </div>
 
       {/* Hero Balance Card */}
       {wallet ? (
@@ -737,6 +866,7 @@ export const WalletScreen: React.FC<{
                             senderNorm,
                             `Pengirim ${NemAddressValidator.shortenAddress(senderNorm)}`,
                             `Dari transaksi masuk Blok #${tx.blockHeight}`,
+                            tx.message && tx.message !== '(pesan terenkripsi)' ? tx.message : '',
                           )
                         }
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-nem-gold-dark/80 border border-nem-gold/30 text-[10px] font-semibold text-nem-gold hover:opacity-90 cursor-pointer"
@@ -928,6 +1058,7 @@ export const WalletScreen: React.FC<{
                         senderNorm,
                         savedSender?.name || `Pengirim ${NemAddressValidator.shortenAddress(senderNorm)}`,
                         savedSender?.note || `Pengirim TX Blok #${blk}`,
+                        selectedTx.message && selectedTx.message !== '(pesan terenkripsi)' ? selectedTx.message : '',
                       );
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-nem-gold-dark border border-nem-gold/40 text-nem-gold text-xs font-semibold hover:opacity-90 cursor-pointer"
@@ -946,6 +1077,7 @@ export const WalletScreen: React.FC<{
                         recipNorm,
                         savedRecip?.name || `Penerima ${NemAddressValidator.shortenAddress(recipNorm)}`,
                         savedRecip?.note || `Penerima TX Blok #${blk}`,
+                        selectedTx.message && selectedTx.message !== '(pesan terenkripsi)' ? selectedTx.message : '',
                       );
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vault-elevated border border-vault-border text-nem-cyan text-xs font-semibold hover:border-nem-cyan/40 cursor-pointer"
@@ -982,6 +1114,7 @@ export const WalletScreen: React.FC<{
                     setContactName('');
                     setContactAddr('');
                     setContactNote('');
+                    setContactMemo('');
                   }}
                   className="text-[11px] text-vault-text-secondary hover:text-vault-text cursor-pointer"
                 >
@@ -993,7 +1126,7 @@ export const WalletScreen: React.FC<{
               value={contactName}
               onChange={(e) => setContactName(e.target.value)}
               maxLength={60}
-              placeholder="Nama kontak (mis: Budi / Pengirim Utama)"
+              placeholder="Nama kontak (mis: Budi / Bursa Utama)"
               className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs text-vault-text focus:outline-none focus:border-nem-teal"
             />
             <input
@@ -1001,6 +1134,12 @@ export const WalletScreen: React.FC<{
               onChange={(e) => setContactAddr(e.target.value)}
               placeholder="Alamat NEM (N… / T…)"
               className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-vault-border text-xs font-mono text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+            <input
+              value={contactMemo}
+              onChange={(e) => setContactMemo(e.target.value)}
+              placeholder="Memo transaksi default (otomatis terisi saat kirim)"
+              className="w-full px-3 py-2 rounded-lg bg-vault-surface border border-nem-teal/40 text-xs text-vault-text focus:outline-none focus:border-nem-teal"
             />
             <input
               value={contactNote}
@@ -1012,17 +1151,18 @@ export const WalletScreen: React.FC<{
             <button
               type="button"
               onClick={() => {
-                const res = v.saveContact(editingContactId, contactName, contactAddr, contactNote);
+                const res = v.saveContact(editingContactId, contactName, contactAddr, contactNote, contactMemo);
                 if (res.ok) {
                   setEditingContactId(0);
                   setContactName('');
                   setContactAddr('');
                   setContactNote('');
+                  setContactMemo('');
                 } else v.emitToast(res.message);
               }}
               className="w-full py-2 rounded-lg bg-nem-teal text-slate-950 font-semibold text-xs cursor-pointer"
             >
-              {editingContactId > 0 ? 'Perbarui Kontak' : 'Simpan Kontak'}
+              {editingContactId > 0 ? 'Perbarui Kontak' : 'Simpan Kontak + Memo'}
             </button>
           </div>
           <div className="space-y-2 max-h-60 overflow-y-auto">
@@ -1032,8 +1172,16 @@ export const WalletScreen: React.FC<{
               v.contacts.map((c) => (
                 <div key={c.id} className="p-3 rounded-xl bg-vault-card border border-vault-border flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-vault-text truncate">{c.name}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="text-sm font-semibold text-vault-text truncate">{c.name}</div>
+                      {c.memo && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-nem-teal-dark/70 text-nem-teal text-[10px] font-semibold">
+                          <MessageSquareText className="w-2.5 h-2.5" /> Memo
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] font-mono text-vault-text-secondary truncate">{c.address}</div>
+                    {c.memo && <div className="text-[11px] text-nem-teal truncate mt-0.5">Memo: {c.memo}</div>}
                     {c.note && <div className="text-[11px] text-vault-text-tertiary truncate mt-0.5">{c.note}</div>}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -1045,6 +1193,7 @@ export const WalletScreen: React.FC<{
                         setContactName(c.name);
                         setContactAddr(c.address);
                         setContactNote(c.note);
+                        setContactMemo(c.memo || '');
                       }}
                       className="text-xs text-nem-cyan px-1.5 py-1 hover:underline cursor-pointer"
                     >
@@ -1064,6 +1213,11 @@ export const WalletScreen: React.FC<{
           </div>
         </div>
       </ModalSheet>
+
+      {/* Appreciation & Core Developer Support */}
+      <div className="pt-2">
+        <NemOfficialAttribution compact />
+      </div>
     </div>
   );
 };

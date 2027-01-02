@@ -57,29 +57,60 @@ async function nisProxy<T>(
   }
 }
 
+export function isTimestampRejection(rawMessage?: string | null): boolean {
+  const upper = (rawMessage || '').trim().toUpperCase();
+  return (
+    upper.includes('TIMESTAMP_TOO_FAR_IN_FUTURE') ||
+    upper.includes('TIMESTAMP_TOO_FAR_IN_PAST') ||
+    upper.includes('PAST_DEADLINE') ||
+    upper.includes('TOO_FAR_IN_PAST') ||
+    upper.includes('TRANSACTION_EXPIRED') ||
+    upper.includes('WAKTU TRANSAKSI TERLALU MAJU') ||
+    upper.includes('DEADLINE')
+  );
+}
+
 export function formatNisRejection(rawMessage?: string | null, code = 0): string {
   const raw = (rawMessage || '').trim();
   const upper = raw.toUpperCase();
   if (upper.includes('TIMESTAMP_TOO_FAR_IN_FUTURE')) {
-    return 'Waktu transaksi terlalu maju dari jam jaringan node. Gunakan tombol Ambil Waktu Node.';
+    return 'Tenang, saldo XEM Anda aman dan tidak terpotong. Jam node sempat sedikit berbeda — silakan coba kirim ulang atau sinkronkan node.';
   }
-  if (upper.includes('PAST_DEADLINE') || upper.includes('TOO_FAR_IN_PAST')) {
-    return 'Batas waktu (deadline) transaksi sudah kedaluwarsa. Silakan buat ulang.';
+  if (upper.includes('PAST_DEADLINE') || upper.includes('TOO_FAR_IN_PAST') || upper.includes('TRANSACTION_EXPIRED')) {
+    return 'Tenang, saldo XEM Anda aman dan tidak terpotong. Batas waktu transaksi melewati jam node — silakan kirim ulang agar waktu otomatis diperbarui.';
   }
   if (upper.includes('SIGNATURE_NOT_VERIFIABLE')) {
-    return 'Tanda tangan kriptografi tidak valid atau tidak cocok dengan pengirim/jaringan.';
+    return 'Tenang, saldo XEM Anda tetap aman. Tanda tangan kriptografi belum cocok dengan jaringan — periksa kembali wallet dan jaringan aktif.';
   }
   if (upper.includes('INSUFFICIENT_FEE')) {
-    return 'Biaya jaringan NIS1 kurang dari minimum yang diminta node.';
+    return 'Tenang, saldo XEM Anda tetap aman. Biaya jaringan minimum NIS1 perlu disesuaikan sebelum transaksi dikirim.';
   }
   if (upper.includes('INSUFFICIENT_BALANCE')) {
-    return 'Saldo XEM akun pengirim tidak mencukupi (termasuk biaya jaringan).';
+    return 'Tenang, tidak ada transaksi yang terkirim. Saldo XEM belum mencukupi untuk jumlah dan biaya jaringan saat ini.';
   }
   if (upper.includes('WRONG_NETWORK') || upper.includes('INVALID_VERSION')) {
-    return 'Jaringan transaksi (Mainnet/Testnet) tidak cocok dengan node tujuan.';
+    return 'Tenang, saldo XEM Anda aman. Jaringan wallet (Mainnet/Testnet) berbeda dengan node aktif saat ini.';
   }
   if (raw) return code ? `${raw} (kode ${code})` : raw;
   return code ? `Transaksi ditolak node (kode ${code}).` : 'Transaksi ditolak node.';
+}
+
+export function formatCalmSendError(rawMessage?: string | null, code = 0): string {
+  const raw = (rawMessage || '').trim();
+  const upper = raw.toUpperCase();
+  if (raw.startsWith('Tenang,')) return raw;
+  if (isTimestampRejection(raw)) {
+    return 'Tenang, saldo XEM Anda aman dan tidak terpotong. Waktu jaringan node sempat tidak sinkron — silakan tunggu beberapa detik lalu coba kirim ulang.';
+  }
+  if (upper.includes('TIMEOUT') || upper.includes('ABORT') || upper.includes('ECONNRESET') || upper.includes('FETCH')) {
+    return 'Tenang, saldo XEM Anda tetap aman. Koneksi ke node sedang lambat atau terputus sementara. Cek Aktivitas On-Chain beberapa saat lagi sebelum mengirim ulang.';
+  }
+  if (upper.includes('TIDAK ADA NODE') || upper.includes('UNREACHABLE') || upper.includes('OFFLINE') || upper.includes('TIDAK TERJANGKAU')) {
+    return 'Tenang, saldo XEM Anda aman dan tidak terpotong. Saat ini belum ada node NIS1 yang merespons — tekan tombol Cek Node lalu coba kembali.';
+  }
+  const formatted = formatNisRejection(raw, code);
+  if (formatted.startsWith('Tenang,')) return formatted;
+  return `Tenang, saldo XEM Anda aman dan tidak terpotong. ${formatted}`;
 }
 
 export const NemNisClient = {
@@ -159,15 +190,21 @@ export const NemNisClient = {
     return res.data.data || [];
   },
 
-  async getNetworkTimeSeconds(baseUrl: string): Promise<number> {
+  async getNetworkTimeSeconds(baseUrl: string, safetyOffsetSeconds = 3): Promise<number> {
     const res = await nisProxy<{ sendTimeStamp?: number; receiveTimeStamp?: number }>(
       baseUrl,
       '/time-sync/network-time',
+      'GET',
+      undefined,
+      4500,
     );
     if (!res.ok || !res.data) throw new Error(res.error || 'Gagal sinkron waktu node');
-    const ms = res.data.receiveTimeStamp || res.data.sendTimeStamp || 0;
-    if (ms <= 0) throw new Error('Timestamp jaringan tidak valid');
-    return Math.floor(ms / 1000);
+    const sendMs = typeof res.data.sendTimeStamp === 'number' && Number.isFinite(res.data.sendTimeStamp) ? res.data.sendTimeStamp : 0;
+    const recvMs = typeof res.data.receiveTimeStamp === 'number' && Number.isFinite(res.data.receiveTimeStamp) ? res.data.receiveTimeStamp : 0;
+    const midMs = sendMs > 0 && recvMs > 0 ? Math.floor((sendMs + recvMs) / 2) : Math.max(sendMs, recvMs);
+    if (midMs <= 0) throw new Error('Timestamp jaringan tidak valid');
+    const safeOffset = Math.max(0, Math.min(30, Math.floor(safetyOffsetSeconds)));
+    return Math.max(1, Math.floor(midMs / 1000) - safeOffset);
   },
 
   async announceTransaction(baseUrl: string, dataHex: string, signatureHex: string) {

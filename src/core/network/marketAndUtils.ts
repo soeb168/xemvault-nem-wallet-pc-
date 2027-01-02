@@ -25,6 +25,43 @@ export async function fetchLiveMarketPrices(): Promise<MarketState> {
   };
 }
 
+export function isValidPublicIpString(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const s = raw.trim();
+  if (!s || s.length > 45) return false;
+  // IPv4 strict check (0-255 octets)
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+    const parts = s.split('.').map(Number);
+    return parts.every((n) => n >= 0 && n <= 255);
+  }
+  // IPv6 conservative hex-colon check (rejects multiple '::' compressions and lone leading/trailing ':')
+  if (s.includes(':') && /^[0-9a-fA-F:]+$/.test(s)) {
+    const doubleColons = s.match(/::/g) || [];
+    if (doubleColons.length > 1) return false;
+    if (s.includes(':::')) return false;
+    if ((s.startsWith(':') && !s.startsWith('::')) || (s.endsWith(':') && !s.endsWith('::'))) return false;
+    const groups = s.split(':').filter((g) => g.length > 0);
+    if (groups.some((g) => g.length > 4)) return false;
+    if (doubleColons.length === 0) return groups.length === 8;
+    return groups.length < 8;
+  }
+  return false;
+}
+
+export async function fetchPublicIp(): Promise<{ ipv4: string | null; ipv6: string | null }> {
+  const resp = await fetch('/api/public-ip', { cache: 'no-store' });
+  const data = (await resp.json()) as { ipv4?: unknown; ipv6?: unknown; error?: string };
+  if (!resp.ok) {
+    throw new Error(data.error || 'Gagal memuat alamat IP publik');
+  }
+  const ipv4 = isValidPublicIpString(data.ipv4) ? data.ipv4.trim() : null;
+  const ipv6 = isValidPublicIpString(data.ipv6) ? data.ipv6.trim() : null;
+  if (!ipv4 && !ipv6) {
+    throw new Error('Alamat IP publik belum tersedia saat ini');
+  }
+  return { ipv4, ipv6 };
+}
+
 export function priceInCurrency(market: MarketState, currencyCode: string): number {
   if (market.xemUsdPrice <= 0) return 0;
   const upper = currencyCode.toUpperCase();

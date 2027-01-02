@@ -16,6 +16,9 @@ import {
   Eye,
   EyeOff,
   ShieldCheck,
+  UserPlus,
+  X,
+  MessageSquareText,
 } from 'lucide-react';
 import { useVault } from '../core/store/vaultStore.tsx';
 import { NemAddressValidator } from '../core/security/nemAddressValidator.ts';
@@ -34,6 +37,10 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
   const [message, setMessage] = useState('');
   const [sendResult, setSendResult] = useState<{ ok: boolean; msg: string; hash?: string } | null>(null);
   const [showContactPicker, setShowContactPicker] = useState(false);
+  const [showSaveContactModal, setShowSaveContactModal] = useState(false);
+  const [quickContactName, setQuickContactName] = useState('');
+  const [quickContactNote, setQuickContactNote] = useState('');
+  const [quickContactMemo, setQuickContactMemo] = useState('');
 
   // Receive QR state
   const [receiveAmount, setReceiveAmount] = useState('');
@@ -374,9 +381,25 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
           )}
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="text-xs font-medium text-vault-text-secondary">Alamat Penerima</label>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-3">
+                {recipient.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const norm = NemAddressValidator.normalizeAddress(recipient);
+                      const existing = v.contacts.find((c) => NemAddressValidator.normalizeAddress(c.address) === norm);
+                      setQuickContactName(existing?.name || '');
+                      setQuickContactNote(existing?.note || '');
+                      setQuickContactMemo(message || existing?.memo || '');
+                      setShowSaveContactModal(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs text-nem-teal hover:underline cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" /> Simpan Kontak + Memo
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowContactPicker(true)}
@@ -472,18 +495,81 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
             <span>{v.isBroadcasting ? 'Menyiarkan Transaksi…' : 'Verifikasi Pemilik & Kirim XEM'}</span>
           </button>
 
-          {sendResult && (
-            <div
-              className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
-                sendResult.ok
-                  ? 'bg-nem-teal-dark/40 border-nem-teal/40 text-nem-teal'
-                  : 'bg-vault-error-bg border-vault-error/30 text-vault-error'
-              }`}
-            >
-              {sendResult.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
-              <div className="min-w-0">
-                <div>{sendResult.msg}</div>
-                {sendResult.hash && <div className="font-mono break-all mt-1">{sendResult.hash}</div>}
+          {sendResult && sendResult.ok && (
+            <div className="xv-success-card relative overflow-hidden p-4 rounded-2xl border border-nem-teal/45 bg-nem-teal-dark/45 text-nem-teal space-y-3">
+              <button
+                type="button"
+                onClick={() => setSendResult(null)}
+                aria-label="Tutup pemberitahuan"
+                className="absolute top-3 right-3 p-1 rounded-lg text-nem-teal/70 hover:text-nem-teal hover:bg-nem-teal/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="flex items-center gap-3.5 pr-6">
+                <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
+                  <span className="xv-success-ring absolute inset-0 rounded-full border-2 border-nem-teal/55" />
+                  <span className="xv-spark absolute -top-1 left-1 w-1.5 h-1.5 rounded-full bg-nem-teal" />
+                  <span className="xv-spark xv-spark-delay-1 absolute top-0 -right-1 w-1.5 h-1.5 rounded-full bg-nem-cyan" />
+                  <span className="xv-spark xv-spark-delay-2 absolute bottom-1 -left-1 w-1 h-1 rounded-full bg-nem-gold" />
+                  <span className="xv-spark xv-spark-delay-3 absolute -bottom-0.5 right-1 w-1 h-1 rounded-full bg-nem-teal" />
+                  <div className="relative w-12 h-12 rounded-full bg-nem-teal text-slate-950 flex items-center justify-center shadow-lg">
+                    <svg viewBox="0 0 24 24" className="w-7 h-7" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" className="xv-check-path" />
+                    </svg>
+                  </div>
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-extrabold text-vault-text">Terkirim ke Jaringan NEM!</div>
+                  <div className="text-xs text-nem-teal leading-relaxed">{sendResult.msg}</div>
+                </div>
+              </div>
+              {sendResult.hash && (
+                <div className="p-2.5 rounded-xl bg-vault-bg/60 border border-nem-teal/30 flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-mono text-[11px] text-vault-text break-all flex-1 min-w-0">
+                    {sendResult.hash}
+                  </span>
+                  <CopyInlineButton value={sendResult.hash} label="Salin TXID" onCopied={v.emitToast} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {sendResult && !sendResult.ok && (
+            <div className="xv-calm-card relative overflow-hidden p-4 rounded-2xl border border-nem-gold/40 bg-nem-gold-dark/35 text-vault-text space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setSendResult(null)}
+                aria-label="Tutup pemberitahuan"
+                className="absolute top-3 right-3 p-1 rounded-lg text-vault-text-secondary hover:text-vault-text hover:bg-vault-elevated cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="flex items-start gap-3 pr-6">
+                <div className="relative w-11 h-11 shrink-0 flex items-center justify-center">
+                  <span className="xv-calm-orb absolute inset-0 rounded-full bg-nem-gold/20 border border-nem-gold/40" />
+                  <ShieldCheck className="relative w-5 h-5 text-nem-gold" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="text-sm font-bold text-nem-gold">Tenang, Saldo Anda Tetap Aman</div>
+                  <div className="text-xs text-vault-text-secondary leading-relaxed">{sendResult.msg}</div>
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void v.scanNodesAndSync(false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-vault-surface border border-nem-gold/35 text-[11px] font-semibold text-nem-gold hover:bg-vault-elevated cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Sinkronkan Node</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSendResult(null)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-vault-surface border border-vault-border text-[11px] font-medium text-vault-text-secondary hover:text-vault-text cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -751,15 +837,89 @@ export const TransferScreen: React.FC<{ initialTab?: number }> = ({ initialTab =
                 type="button"
                 onClick={() => {
                   setRecipient(c.address);
+                  if (c.memo && c.memo.trim()) {
+                    setMessage(c.memo);
+                    v.emitToast(`Alamat & memo "${c.name}" terisi otomatis`);
+                  }
                   setShowContactPicker(false);
                 }}
-                className="w-full text-left p-3 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated cursor-pointer"
+                className="w-full text-left p-3 rounded-xl bg-vault-card border border-vault-border hover:bg-vault-elevated cursor-pointer space-y-1"
               >
-                <div className="text-sm font-semibold text-vault-text">{c.name}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-vault-text truncate">{c.name}</div>
+                  {c.memo && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-nem-teal-dark/70 text-nem-teal text-[10px] font-semibold shrink-0">
+                      <MessageSquareText className="w-2.5 h-2.5" /> Ada Memo
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs font-mono text-vault-text-secondary truncate">{c.address}</div>
+                {c.memo && (
+                  <div className="text-[11px] text-nem-teal/90 truncate">Memo: {c.memo}</div>
+                )}
               </button>
             ))
           )}
+        </div>
+      </ModalSheet>
+
+      <ModalSheet
+        open={showSaveContactModal}
+        title="Simpan Kontak + Memo"
+        subtitle="Alamat dan memo ikut disimpan agar tidak perlu mengisi ulang memo di pengiriman berikutnya."
+        onClose={() => setShowSaveContactModal(false)}
+      >
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-vault-text-secondary">Nama Kontak</label>
+            <input
+              value={quickContactName}
+              onChange={(e) => setQuickContactName(e.target.value)}
+              maxLength={60}
+              placeholder="Contoh: Indodax / Budi / Bursa"
+              className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-vault-text-secondary">Alamat NEM</label>
+            <div className="px-3 py-2 rounded-xl bg-vault-surface border border-vault-border text-xs font-mono text-vault-text-secondary break-all">
+              {NemAddressValidator.normalizeAddress(recipient)}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-vault-text-secondary">Memo Transaksi Tersimpan</label>
+            <input
+              value={quickContactMemo}
+              onChange={(e) => setQuickContactMemo(e.target.value)}
+              placeholder="Memo otomatis diisi saat kontak ini dipilih"
+              className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-vault-text-secondary">Catatan (Opsional)</label>
+            <input
+              value={quickContactNote}
+              onChange={(e) => setQuickContactNote(e.target.value)}
+              maxLength={160}
+              placeholder="Catatan pribadi kontak"
+              className="w-full px-3 py-2.5 rounded-xl bg-vault-card border border-vault-border text-sm text-vault-text focus:outline-none focus:border-nem-teal"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const res = v.saveContact(0, quickContactName, recipient, quickContactNote, quickContactMemo);
+              if (res.ok) {
+                if (quickContactMemo.trim()) setMessage(quickContactMemo);
+                setShowSaveContactModal(false);
+              } else {
+                v.emitToast(res.message);
+              }
+            }}
+            className="w-full py-2.5 rounded-xl bg-nem-teal text-slate-950 font-bold text-sm hover:opacity-90 cursor-pointer"
+          >
+            Simpan Kontak &amp; Memo
+          </button>
         </div>
       </ModalSheet>
 
